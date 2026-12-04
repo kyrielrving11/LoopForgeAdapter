@@ -35,6 +35,24 @@ test("bridge returns same-round prompts to the current invocation", async () => 
   assert.equal(decision.kind, "same_round_retry");
 });
 
+test("bridge explicitly routes same-invocation prompts back to the current session", async () => {
+  const result = {
+    content: [
+      { type: "text", text: "next round L1 prompt" },
+      { type: "text", text: JSON.stringify({
+        contextMode: "same_invocation", contextReason: "agent_continuation", level: "l1",
+      }) },
+    ],
+  };
+  const bridge = new LoopForgeMcpBridge(new FakeClient(result));
+  const decision = await bridge.callAgentTool("loopforge_next", { evaluation: { next_context: "same_invocation" } });
+  assert.equal(decision.kind, "same_invocation");
+  if (decision.kind === "same_invocation") {
+    assert.equal(decision.classification.prompt, "next round L1 prompt");
+    assert.equal(decision.result, result);
+  }
+});
+
 test("bridge withholds fresh prompts as supervisor decisions", async () => {
   const bridge = new LoopForgeMcpBridge(new FakeClient({
     content: [

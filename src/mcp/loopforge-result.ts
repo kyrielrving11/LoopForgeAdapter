@@ -10,9 +10,13 @@ export interface McpToolResult {
   [key: string]: unknown;
 }
 
+export type LoopForgeContextMode = "same_invocation" | "same_round_retry" | "fresh_invocation";
+export type LoopForgePromptLevel = "l0" | "l1" | "l2";
+
 export interface LoopForgePromptMetadata {
-  contextMode: "same_round_retry" | "fresh_invocation";
+  contextMode: LoopForgeContextMode;
   contextReason: string;
+  level?: LoopForgePromptLevel;
   submissionHandle?: unknown;
   submission_guidance?: unknown;
   [key: string]: unknown;
@@ -32,8 +36,14 @@ function parseMetadata(value: string): LoopForgePromptMetadata | null {
   let parsed: unknown;
   try { parsed = JSON.parse(value); } catch { return null; }
   if (!isRecord(parsed)) return null;
-  if (parsed.contextMode !== "same_round_retry" && parsed.contextMode !== "fresh_invocation") return null;
+  if (parsed.contextMode !== "same_invocation" && parsed.contextMode !== "same_round_retry" &&
+    parsed.contextMode !== "fresh_invocation") return null;
   if (typeof parsed.contextReason !== "string" || parsed.contextReason.length === 0) return null;
+  if (parsed.level !== undefined) {
+    const expectedLevel = parsed.contextMode === "same_invocation" ? "l1"
+      : parsed.contextMode === "same_round_retry" ? "l0" : "l2";
+    if (parsed.level !== expectedLevel) return null;
+  }
   return parsed as LoopForgePromptMetadata;
 }
 

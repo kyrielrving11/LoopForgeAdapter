@@ -90,8 +90,12 @@ metadata 留在适配器的易失路由路径中；模型只接收固定的宿�
 后走重启路径。哈希只保存在内存，不写入 LoopForge 历史；它证明
 hook 观察到了完整输入，不代表供应商已接收或模型已理解。
 
-LoopForge 的 `same_round_retry` 在原会话内投递；`fresh_invocation`
-才要求新会话。新会话也可能仍是同一个逻辑轮次，不可用会话数推算轮次。
+LoopForge 的 `same_invocation`（L1）和 `same_round_retry`（L0）都作为
+`loopforge_next` 的 MCP 返回值交给当前 Claude session，适配器不清空会话、
+不重启 MCP server，也不调用 `invocationLost`。`fresh_invocation`（L2）才
+会撤下旧 invocation 并创建干净的 Claude session；在 `reuse` 模式下通过
+同一 PTY 的 `/clear` 建立新 session。新 session 也可能仍是同一个逻辑轮次，
+不可用 Claude session 数推算 LoopForge 轮次。
 
 ## 4. 暂停和恢复
 
@@ -110,9 +114,24 @@ loopforge-adapter resume --workspace "C:\work\my-project" --loop-id loop-... --c
 
 如果启动时用了 `--loopforge-cli`、`--mcp-config` 或 `--capability-file`，恢复时也需传入。
 CLI 默认向 LoopForge 声明 `invocationLost: true`，由 LoopForge
-重建当前轮的干净调用。它不会从 Claude 的历史对话恢复，也不需要
-适配器状态文件。意外退出后的会话占用、租约和恢复资格仍由 LoopForge
-判断；不要手改 Vault 或制造新的轮次绕过它。
+重建当前轮的干净调用。若 Claude session 仍可恢复，可传入启动日志显示的
+Claude session ID：
+
+```powershell
+loopforge-adapter resume --workspace "C:\work\my-project" --loop-id loop-... --claude-session-id <claude-session-id>
+```
+
+此时适配器执行 `claude --resume <id>`，并向 LoopForge 传 `invocationLost: false`；
+恢复到的 prompt 必须是 `same_invocation` 或 `same_round_retry`。如果 LoopForge
+返回 `fresh_invocation`，适配器会拒绝把旧 transcript 带入新边界。适配器退出且
+没有可恢复的 Claude session 时，才使用默认的 `invocationLost: true`。LoopForge
+仍负责判断会话占用、租约和恢复资格，不要手改 Vault 或制造新轮次绕过它。
+
+设置 `LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG` 可写入 JSONL 审计记录，包含模型提交的
+`next_context`、返回 prompt 的 `contextMode`/`level`/原因/哈希/字节数、Claude
+session 是否变化、`--resume` 是否实际成功以及 `invocationLost` 是否符合恢复方式。
+日志不保存 prompt 正文或评估内容；session ID 在日志中使用 SHA-256，终端会显示
+session ID 以供后续恢复。
 
 ## 5. 接入其他 MCP 服务
 
@@ -248,4 +267,5 @@ Windows 上 `node-pty` 释放控制台时可能打印 `AttachConsole failed`；
 `Claude submitted prompt does not match` 或提示词交付确认超时，表示
 待交付输入没有得到确认。不要留在该会话里继续，也不要通过手工
 删改提示词绕过比较，应使用重启或 LoopForge 恢复路径。
-`same_round_retry` 仍按普通 MCP 工具结果投递，不属于启动提示词回执的范围。
+`same_invocation`、`same_round_retry` 都按普通 MCP 工具结果投递，不属于
+启动提示词回执的范围；只有新 invocation 才等待新的 prompt 交付回执。

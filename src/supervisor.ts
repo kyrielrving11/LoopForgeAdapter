@@ -1,4 +1,5 @@
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput } from "./host/contracts.js";
 import { LoopForgeMcpBridge, type BridgeCallResult, type LoopForgeMcpClient } from "./mcp/bridge.js";
@@ -35,7 +36,31 @@ export interface SupervisorOptions {
   env?: NodeJS.ProcessEnv;
   bridgeServerPath?: string;
   bridgeServerName?: string;
+  /** Native Claude session to resume for a cold adapter process. */
+  resumeSessionId?: string;
   onTerminalResult?: (result: McpToolResult) => void;
+  onAudit?: (event: SupervisorAuditEvent) => void;
+}
+
+export interface SupervisorAuditEvent {
+  [key: string]: unknown;
+  type: "loopforge_request" | "prompt_result" | "next_result";
+  tool: string;
+  invocationLost: boolean;
+  invocationLostExpected?: boolean;
+  invocationLostCorrect?: boolean;
+  claudeResumeRequested?: boolean;
+  claudeResumeUsed: boolean;
+  next_context?: string | null;
+  contextMode?: string;
+  contextReason?: string;
+  level?: string;
+  promptSha256?: string;
+  promptUtf8Bytes?: number;
+  route?: string;
+  previousSessionHash?: string;
+  currentSessionHash?: string;
+  sessionChanged?: boolean;
 }
 
 /**
@@ -51,7 +76,9 @@ export class LoopForgeSupervisor {
   private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly bridgeServerPath: string;
   private readonly bridgeServerName: string;
+  private readonly resumeSessionId: string | undefined;
   private readonly onTerminalResult: ((result: McpToolResult) => void) | undefined;
+  private readonly onAudit: ((event: SupervisorAuditEvent) => void) | undefined;
   private operations: Promise<void> = Promise.resolve();
   private active: InvocationHandle | undefined;
   private activeControl: BridgeControlServer | undefined;
@@ -72,7 +99,9 @@ export class LoopForgeSupervisor {
       "mcp/bridge-server.js",
     );
     this.bridgeServerName = options.bridgeServerName ?? "loopforge-adapter";
+    this.resumeSessionId = options.resumeSessionId;
     this.onTerminalResult = options.onTerminalResult;
+    this.onAudit = options.onAudit;
   }
 
   get activeInvocationId(): string | undefined {
@@ -114,7 +143,9 @@ export class LoopForgeSupervisor {
       const release = this.host.beginToolCall?.(current, name, admission);
       try {
         const decision = await this.bridge.callAgentTool(name, args);
-        return await this.applyAgentDecision(current, decision);
+        const result = await this.applyAgentDecision(current, decision);
+        if (name === "loopforge_next") this.auditNextResult(current, args, decision, result);
+        return result;
       } finally { release?.(); }
     });
   }
@@ -156,6 +187,15 @@ export class LoopForgeSupervisor {
     return this.runExclusive(async () => {
       if (this.active) throw new Error("A LoopForge invocation is already active");
       await this.ensureAutomaticCapabilities();
+      if (tool === "loopforge_start" && this.resumeSessionId !== undefined) {
+        throw new Error("A Claude session ID can only be resumed with loopforge_resume");
+      }
+      const invocationLost = tool === "loopforge_resume" && args.invocationLost === true;
+      this.audit({
+        type: "loopforge_request", tool, invocationLost,
+        claudeResumeUsed: false,
+        claudeResumeRequested: this.resumeSessionId !== undefined,
+      });
       const result = await this.loopforge.callTool(tool, args);
       const classification = classifyLoopForgePromptResult(result);
       if (classification.kind === "terminal") {
@@ -165,14 +205,28 @@ export class LoopForgeSupervisor {
       if (classification.kind !== "prompt") {
         throw new Error(`LoopForge ${tool} did not return a held prompt (${classification.kind})`);
       }
+      const continuingMode = classification.metadata.contextMode === "same_invocation" ||
+        classification.metadata.contextMode === "same_round_retry";
+      if (tool === "loopforge_resume" && continuingMode && this.resumeSessionId === undefined && args.invocationLost !== true) {
+        throw new Error("A continued LoopForge prompt needs the existing Claude session via --claude-session-id, or invocationLost: true");
+      }
+      if (tool === "loopforge_resume" && this.resumeSessionId !== undefined && args.invocationLost === true) {
+        throw new Error("Cannot declare invocationLost while resuming a Claude session");
+      }
+      if (this.resumeSessionId && classification.metadata.contextMode === "fresh_invocation") {
+        throw new Error("Cannot resume a Claude transcript for a fresh_invocation prompt; omit --claude-session-id and let LoopForge start a clean session");
+      }
       const control = await this.openControl();
       try {
-        const invocation = await this.host.startInvocation(this.inputFor(classification.prompt, classification.metadata, control));
+        const invocation = await this.host.startInvocation(this.inputFor(
+          classification.prompt, classification.metadata, control, this.resumeSessionId,
+        ));
         this.active = invocation;
         this.activeControl = control.server;
         this.activeControlEndpoint = control.endpoint;
         this.activeSessionId = this.sessionIdFrom(classification.metadata);
         this.activeLoopId = this.loopIdFrom(classification.metadata);
+        this.auditPrompt(tool, classification.metadata, classification.prompt, invocationLost);
         return invocation;
       } catch (error) {
         await control.server.close();
@@ -192,11 +246,13 @@ export class LoopForgeSupervisor {
     prompt: string,
     metadata: Record<string, unknown>,
     control: { endpoint: { address: string; token: string }; server: BridgeControlServer },
+    resumeSessionId?: string,
   ): InvocationInput {
     return {
       prompt,
       metadata,
       workspace: this.workspace,
+      ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
       bridge: {
         serverName: this.bridgeServerName,
         command: process.execPath,
@@ -214,6 +270,7 @@ export class LoopForgeSupervisor {
   private async applyAgentDecision(current: InvocationHandle, decision: BridgeCallResult): Promise<AgentToolResult> {
     switch (decision.kind) {
       case "forward":
+      case "same_invocation":
       case "same_round_retry":
       case "error":
       case "invalid":
@@ -282,6 +339,71 @@ export class LoopForgeSupervisor {
     return typeof metadata.sessionId === "string" && metadata.sessionId.length > 0
       ? metadata.sessionId
       : undefined;
+  }
+
+  private auditNextResult(
+    current: InvocationHandle,
+    args: Record<string, unknown>,
+    decision: BridgeCallResult,
+    result: AgentToolResult,
+  ): void {
+    const classification = "classification" in decision ? decision.classification : undefined;
+    const evaluation = args.evaluation;
+    const nextContext = evaluation && typeof evaluation === "object" && !Array.isArray(evaluation)
+      ? (evaluation as Record<string, unknown>).next_context
+      : undefined;
+    const submittedNextContext = typeof nextContext === "string"
+      ? nextContext.slice(0, 64) : nextContext === undefined ? null : "[non-string]";
+    const nextSessionId = this.active?.sessionId;
+    this.audit({
+      type: "next_result",
+      tool: "loopforge_next",
+      invocationLost: false,
+      claudeResumeUsed: false,
+      next_context: submittedNextContext,
+      ...(classification ? {
+        contextMode: classification.metadata.contextMode,
+        contextReason: classification.metadata.contextReason,
+        ...(typeof classification.metadata.level === "string" ? { level: classification.metadata.level } : {}),
+        promptSha256: createHash("sha256").update(classification.prompt, "utf8").digest("hex"),
+        promptUtf8Bytes: Buffer.byteLength(classification.prompt, "utf8"),
+      } : {}),
+      route: result.kind,
+      previousSessionHash: this.sessionHash(current.sessionId),
+      ...(nextSessionId === undefined ? {} : { currentSessionHash: this.sessionHash(nextSessionId) }),
+      ...(nextSessionId === undefined ? {} : { sessionChanged: nextSessionId !== current.sessionId }),
+    });
+  }
+
+  private auditPrompt(tool: string, metadata: Record<string, unknown>, prompt: string, invocationLost: boolean): void {
+    const contextMode = metadata.contextMode;
+    const continuingMode = contextMode === "same_invocation" || contextMode === "same_round_retry";
+    const invocationLostExpected = tool === "loopforge_resume" && continuingMode
+      ? this.resumeSessionId === undefined : undefined;
+    this.audit({
+      type: "prompt_result",
+      tool,
+      invocationLost,
+      claudeResumeUsed: this.resumeSessionId !== undefined,
+      ...(typeof contextMode === "string" ? { contextMode } : {}),
+      ...(typeof metadata.contextReason === "string" ? { contextReason: metadata.contextReason } : {}),
+      ...(typeof metadata.level === "string" ? { level: metadata.level } : {}),
+      ...(invocationLostExpected === undefined ? {} : {
+        invocationLostExpected,
+        invocationLostCorrect: invocationLost === invocationLostExpected,
+      }),
+      promptSha256: createHash("sha256").update(prompt, "utf8").digest("hex"),
+      promptUtf8Bytes: Buffer.byteLength(prompt, "utf8"),
+      route: "prompt_delivered",
+    });
+  }
+
+  private sessionHash(sessionId: string): string {
+    return createHash("sha256").update(sessionId, "utf8").digest("hex");
+  }
+
+  private audit(event: SupervisorAuditEvent): void {
+    try { this.onAudit?.(event); } catch { /* Optional audit output cannot interrupt orchestration. */ }
   }
 
   private loopIdFrom(metadata: Record<string, unknown>): string | undefined {

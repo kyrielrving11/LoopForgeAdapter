@@ -23,13 +23,20 @@ acceptance tests after upgrades.
 | `restart` (default) | New native session | Replaced after confirmed exit | Relaunched with the host |
 | `reuse` | Confirmed native `/clear` | Retained if clear succeeds | Retained if the host/server keeps them open |
 | `reuse` fallback | New native session after confirmed exit | Replaced | Relaunched with the host |
+| `resume --claude-session-id ID` | Existing native transcript | New CLI process attached with `--resume ID` | Reconnected by the new adapter process |
 
-The supervisor's LoopForge MCP process remains separate and alive during
-ordinary invocation replacement in either mode. Reuse does not promise that
-an external server will never disconnect or reset its internal state.
+During an active `same_invocation`, the Claude session, LoopForge MCP process
+and ordinary MCP connections all remain attached; no round restart occurs.
+The supervisor's LoopForge MCP process also remains alive during ordinary
+fresh-invocation replacement in either mode. A cold `--resume` starts a new
+adapter process, which reconnects to LoopForge while attaching to the existing
+Claude transcript. Reuse does not promise that an external server will never
+disconnect or reset its internal state.
 `providerCacheTelemetry` is false: no provider cache metric is collected.
 
-The `SessionStart` hook returns a fixed host-boundary note. Dynamic LoopForge
+The `SessionStart` hook returns a fixed-shape host-boundary note. It marks
+prior conversation unavailable for a clean session and available when resuming
+the exact existing Claude transcript. Dynamic LoopForge
 metadata remains in the supervisor for routing and is not copied into model
 context; the current prompt and live MCP schema carry the authoritative round
 facts and boundary. This keeps hook context stable across rounds and prevents

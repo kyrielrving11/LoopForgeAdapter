@@ -55,8 +55,9 @@ MCP configuration. They do not pass through the LoopForge client.
 
 | Result | Adapter action |
 | --- | --- |
-| `same_round_retry` | Deliver the original result to the current invocation |
-| `fresh_invocation` | Withhold the result from the old invocation and replace its native session |
+| `same_invocation` (L1) | Deliver the exact `loopforge_next` result to the current native session |
+| `same_round_retry` (L0) | Deliver the exact result to the current native session |
+| `fresh_invocation` (L2) | Withhold the result from the old invocation and start a clean native session |
 | Terminal result | Stop the host and print the result for the operator |
 | Error or invalid envelope | Deliver the original result; do not invent a context transition |
 
@@ -114,10 +115,15 @@ during normal shutdown. Abrupt termination may leave
 temporary files. Claude and external services retain their own storage
 behavior; the adapter does not copy or replay their transcripts.
 
-After process loss, the CLI resumes by `loopId`, with `invocationLost: true`
-unless exact input explicitly overrides it. LoopForge reconstructs the
-current invocation from its own durable facts. No adapter state file is
-needed. Workspace edits and committed LoopForge history are not deleted.
+After adapter process loss, the CLI resumes by `loopId`, with
+`invocationLost: true` unless a native Claude session ID is supplied. With
+`--claude-session-id`, it runs `claude --resume <id>` and sends
+`invocationLost: false`; the runtime confirms the resumed hook session ID and
+the exact new prompt before opening tools. Resuming a native transcript is
+rejected when LoopForge returns `fresh_invocation`. The optional lifecycle
+JSONL records `next_context`, prompt mode/level/hash/size, session hash changes,
+resume usage and the `invocationLost` decision without storing prompt or
+evaluation bodies. Workspace edits and committed LoopForge history are not deleted.
 
 Explicit `--capability-file` originals are host configuration, not round
 memory. `fixed-capabilities.ts` renders their full text, canonical paths and
@@ -126,10 +132,11 @@ are rechecked at fresh boundaries; changes require confirmed host restart
 before a new capture. There is no discovery from transcripts, semantic
 summary, tool-result cache, independent task plan or persisted profile.
 LoopForge prompts continue through their existing exact delivery path. The
-model-visible host note is invariant across rounds and contains no session or
-loop IDs, submission handle, guidance, round facts, or boundary reason. It
-identifies the current prompt and live MCP schema as authoritative and states
-that the workspace persists across invocations. Metadata stays in the
+model-visible host note has a fixed shape and contains no session or loop IDs,
+submission handle, guidance, round facts, or boundary reason. It marks prior
+conversation available only when resuming that same native Claude session;
+otherwise it identifies the current prompt and live MCP schema as authoritative
+and states that the workspace persists across invocations. Metadata stays in the
 supervisor for deterministic routing and is not a second cognitive or factual
 source. Agent skill selection and native activation remain Agent/host behavior.
 

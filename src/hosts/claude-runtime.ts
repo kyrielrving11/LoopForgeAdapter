@@ -46,7 +46,7 @@ class ClaudeInvocation implements InvocationHandle {
 }
 
 interface ExpectedSession {
-  source: "startup" | "clear";
+  source: "startup" | "resume" | "clear";
   metadata: Record<string, unknown>;
   previousSessionId?: string;
   ended: boolean;
@@ -95,6 +95,7 @@ export class ClaudeRuntime {
   private retiring = false;
   private execution: ClaudeExecutionBoundary | undefined;
   private fixedCapabilities: FixedCapabilityBackground | undefined;
+  private resumeSessionId: string | undefined;
 
   constructor(private readonly options: ClaudeRuntimeOptions) {}
 
@@ -118,7 +119,11 @@ export class ClaudeRuntime {
   }
 
   async start(input: InvocationInput): Promise<InvocationHandle> {
+    if (input.resumeSessionId !== undefined && !input.resumeSessionId.trim()) {
+      throw new Error("Claude resume session ID must not be empty");
+    }
     this.workspace = path.resolve(input.workspace);
+    this.resumeSessionId = input.resumeSessionId;
     try {
       this.fixedCapabilities = captureFixedCapabilities(this.options.capabilityFiles);
       const isolation = claudeIsolation(this.workspace, input.env);
@@ -135,9 +140,12 @@ export class ClaudeRuntime {
         SubagentStart: [{ hooks: [hook] }], SubagentStop: [{ hooks: [hook] }],
         Stop: [{ hooks: [hook] }], StopFailure: [{ hooks: [hook] }],
       } }), { mode: 0o600 });
-      const ready = this.expect("startup", input.metadata);
+      const ready = this.expect(input.resumeSessionId ? "resume" : "startup", input.metadata);
       const delivered = this.expectPrompt(input.prompt);
-      const args = ["--session-id", randomUUID(), "--settings", settings, "--setting-sources", "", "--strict-mcp-config", "--disallowedTools=Monitor,CronCreate"];
+      const args = [
+        ...(input.resumeSessionId ? ["--resume", input.resumeSessionId] : ["--session-id", randomUUID()]),
+        "--settings", settings, "--setting-sources", "", "--strict-mcp-config", "--disallowedTools=Monitor,CronCreate",
+      ];
       if (this.fixedCapabilities) {
         const backgroundPath = path.join(this.directory, "fixed-capabilities.md");
         writeFileSync(backgroundPath, this.fixedCapabilities.text, { mode: 0o600 });
@@ -228,7 +236,7 @@ export class ClaudeRuntime {
     if (this.directory) rmSync(this.directory, { recursive: true, force: true });
   }
 
-  private expect(source: "startup" | "clear", metadata: Record<string, unknown>, previousSessionId?: string): Promise<ClaudeInvocation> {
+  private expect(source: "startup" | "resume" | "clear", metadata: Record<string, unknown>, previousSessionId?: string): Promise<ClaudeInvocation> {
     const promise = new Promise<ClaudeInvocation>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`Claude ${source} session confirmation timed out`)), this.options.timeoutMs);
       this.expected = {
@@ -280,7 +288,9 @@ export class ClaudeRuntime {
     if (event.hook_event_name === "SessionStart") {
       if (!expected && !this.delivery && correctWorkspace && event.source === "compact" && event.session_id === this.active?.sessionId) return {};
       const valid = correctWorkspace && expected && event.source === expected.source &&
-        (expected.source === "startup" || (expected.ended && event.session_id !== expected.previousSessionId));
+        (expected.source === "startup" ||
+          (expected.source === "resume" && event.session_id === this.resumeSessionId) ||
+          (expected.source === "clear" && expected.ended && event.session_id !== expected.previousSessionId));
       if (!valid || !this.terminal) return { continue: false, stopReason: "Unexpected Claude session boundary" };
       const invocation = new ClaudeInvocation(event.session_id, this.terminal.pid, (data) => this.terminal!.write(data));
       this.handles.add(invocation);
@@ -288,11 +298,12 @@ export class ClaudeRuntime {
       this.execution = new ClaudeExecutionBoundary(this.options.bridgeServerName);
       this.expected = undefined;
       this.delivery!.arm();
-      invocation.push({ type: "started", pid: invocation.pid, sessionId: invocation.sessionId });
+      invocation.push({ type: "started", pid: invocation.pid, sessionId: invocation.sessionId,
+        ...(expected.source === "resume" ? { resumed: true } : {}) });
       expected.resolve(invocation);
       return { hookSpecificOutput: {
         hookEventName: "SessionStart",
-        additionalContext: `LoopForge host context (transport boundary only; current prompt and live MCP schema are authoritative): ${renderClaudeHostContext(expected.metadata)}`,
+        additionalContext: `LoopForge host context (transport boundary only; current prompt and live MCP schema are authoritative): ${renderClaudeHostContext(expected.metadata, expected.source === "resume")}`,
       } };
     }
     // Tool cwd may change during a session. Session identity, not tool cwd,

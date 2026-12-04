@@ -64,6 +64,19 @@ test("CLI keeps host reuse selection outside LoopForge invocation input", () => 
   assert.throws(() => parseCli(["start", "--task", "x", "--claude-runtime", "unknown"]), /must be restart or reuse/);
 }));
 
+test("CLI can resume a native Claude session without declaring it lost", () => workspace((directory) => {
+  const parsed = parseCli(["resume", "--workspace", directory, "--loop-id", "loop-1", "--claude-session-id", "claude-1"]);
+  assert.notEqual(parsed, "help");
+  if (parsed === "help") return;
+  assert.equal(parsed.claudeSessionId, "claude-1");
+  assert.deepEqual(parsed.input, { loopId: "loop-1" });
+}));
+
+test("CLI rejects a lost invocation declaration when a Claude transcript is being resumed", () => workspace((directory) => {
+  assert.throws(() => parseCli(["resume", "--workspace", directory, "--loop-id", "loop-1", "--claude-session-id", "claude-1", "--invocation-lost"]), /cannot be combined/);
+  assert.throws(() => parseCli(["resume", "--workspace", directory, "--loop-id", "loop-1", "--claude-session-id", " "]), /must not be empty/);
+}));
+
 test("CLI keeps ordered capability files outside exact and convenience LoopForge inputs", () => workspace((directory) => {
   for (const input of [["--task", "x"], ["--input-json", '{"task":"x"}']]) {
     const parsed = parseCli(["start", "--workspace", directory, ...input,

@@ -34,6 +34,22 @@ test("preserves fresh invocation as a structured boundary", () => {
   if (classified.kind === "prompt") assert.equal(classified.metadata.contextMode, "fresh_invocation");
 });
 
+test("classifies same invocation with the LoopForge L1 prompt level", () => {
+  const classified = classifyLoopForgeNextResult(result({
+    contextMode: "same_invocation",
+    contextReason: "agent_continuation",
+    level: "l1",
+  }));
+  assert.equal(classified.kind, "prompt");
+  if (classified.kind === "prompt") {
+    assert.equal(classified.metadata.contextMode, "same_invocation");
+    assert.equal(classified.metadata.level, "l1");
+  }
+  assert.equal(classifyLoopForgeNextResult(result({
+    contextMode: "same_invocation", contextReason: "agent_continuation", level: "l2",
+  })).kind, "invalid");
+});
+
 test("preserves LoopForge submission handles as opaque structured metadata", () => {
   const submissionHandle = { sessionId: "session-1", roundId: "round-1", transactionId: "tx-1" };
   const classified = classifyLoopForgeNextResult(result({

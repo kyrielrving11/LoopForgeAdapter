@@ -17,6 +17,7 @@ export interface LoopForgeMcpClient {
 
 export type BridgeCallResult =
   | { kind: "forward"; result: McpToolResult }
+  | { kind: "same_invocation"; classification: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
   | { kind: "same_round_retry"; classification: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
   | { kind: "fresh_invocation"; classification: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
   | { kind: "terminal"; result: McpToolResult }
@@ -45,10 +46,13 @@ export class LoopForgeMcpBridge {
 
     const classification = classifyLoopForgeNextResult(result);
     switch (classification.kind) {
-      case "prompt":
-        return classification.metadata.contextMode === "fresh_invocation"
-          ? { kind: "fresh_invocation", classification, result }
-          : { kind: "same_round_retry", classification, result };
+      case "prompt": {
+        switch (classification.metadata.contextMode) {
+          case "same_invocation": return { kind: "same_invocation", classification, result };
+          case "same_round_retry": return { kind: "same_round_retry", classification, result };
+          case "fresh_invocation": return { kind: "fresh_invocation", classification, result };
+        }
+      }
       case "terminal": return { kind: "terminal", result };
       case "error": return { kind: "error", result };
       case "invalid": return { kind: "invalid", reason: classification.reason, result };

@@ -161,16 +161,16 @@ test("real LoopForge MCP keeps workspace continuity across a fresh round", { ski
       evaluation: {
         outcome: "partial",
         output_summary: "Created and checked the Round 1 marker.",
-        constraint_violations: [],
         should_continue: true,
-        execution_report: { files_changed: ["round-one.txt"] },
+        next_context: "fresh_invocation",
+        memory_patch: { upsert: [], remove: [] },
       },
     });
 
     assert.equal(decision.kind, "handoff");
     assert.equal(host.starts.length, 2);
     assert.equal(host.starts[1]?.metadata.contextMode, "fresh_invocation");
-    assert.equal(host.starts[1]?.metadata.contextReason, "next_round");
+    assert.equal(host.starts[1]?.metadata.contextReason, "agent_requested");
     assert.match(host.starts[1]?.prompt ?? "", /Round 2/);
 
     const state = await inspect(project, loopId);
@@ -182,6 +182,49 @@ test("real LoopForge MCP keeps workspace continuity across a fresh round", { ski
       readFileSync(path.join(project, "round-one.txt"), "utf8"),
       "ROUND_ONE_DONE",
     );
+  } finally {
+    await supervisor.pause().catch(() => undefined);
+    await supervisor.stop("adapter_error").catch(() => undefined);
+    await loopforge.close().catch(() => undefined);
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  }
+});
+
+test("real LoopForge L1 same_invocation prompt stays in the current host invocation", { skip: lifecycleE2eSkip }, async () => {
+  const project = workspace();
+  const loopId = randomUUID();
+  const loopforge = client(project);
+  const host = new ScriptedHost();
+  const audit: Array<Record<string, unknown>> = [];
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace: project, onAudit: (event) => audit.push(event) });
+  try {
+    await supervisor.start({ loopId, task: "Make progress through two rounds.", maxRounds: 2 });
+    const originalInvocationId = supervisor.activeInvocationId;
+    const result = await supervisor.handleAgentToolCall("loopforge_next", {
+      submissionHandle: submissionHandle(host),
+      evaluation: {
+        outcome: "partial",
+        output_summary: "Round 1 is committed; continue in the current conversation.",
+        should_continue: true,
+        next_context: "same_invocation",
+        memory_patch: { upsert: [], remove: [] },
+      },
+    });
+
+    assert.equal(result.kind, "deliver");
+    assert.equal(supervisor.activeInvocationId, originalInvocationId);
+    assert.equal(host.starts.length, 1);
+    assert.equal(host.stops.length, 0);
+    if (result.kind === "deliver") {
+      const metadata = JSON.parse(result.result.content?.[1]?.text ?? "{}") as Record<string, unknown>;
+      assert.equal(metadata.contextMode, "same_invocation");
+      assert.equal(metadata.level, "l1");
+    }
+    const delivery = audit.find((event) => event.type === "next_result");
+    assert.equal(delivery?.next_context, "same_invocation");
+    assert.equal(delivery?.contextMode, "same_invocation");
+    assert.equal(delivery?.level, "l1");
+    assert.equal(delivery?.sessionChanged, false);
   } finally {
     await supervisor.pause().catch(() => undefined);
     await supervisor.stop("adapter_error").catch(() => undefined);
@@ -256,8 +299,9 @@ test("resume reconciles a committed round when its MCP response is lost", { skip
       evaluation: {
         outcome: "partial",
         output_summary: "Round 1 was committed; the MCP response was intentionally lost.",
-        constraint_violations: [],
         should_continue: true,
+        next_context: "fresh_invocation",
+        memory_patch: { upsert: [], remove: [] },
       },
     }), /Simulated adapter loss/);
 
@@ -274,7 +318,7 @@ test("resume reconciles a committed round when its MCP response is lost", { skip
 
     assert.equal(host.starts.length, 1);
     assert.equal(host.starts[0]?.metadata.contextMode, "fresh_invocation");
-    assert.equal(host.starts[0]?.metadata.contextReason, "next_round");
+    assert.equal(host.starts[0]?.metadata.contextReason, "agent_requested");
     assert.match(host.starts[0]?.prompt ?? "", /Round 2/);
 
     const recovered = await inspect(project, loopId);
@@ -312,8 +356,8 @@ test("resume surfaces a committed terminal result without starting another Agent
       evaluation: {
         outcome: "success",
         output_summary: "The final-round recovery check is complete.",
-        constraint_violations: [],
         should_continue: false,
+        memory_patch: { upsert: [], remove: [] },
       },
     }), /Simulated adapter loss/);
 

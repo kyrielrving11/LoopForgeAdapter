@@ -142,6 +142,7 @@ export class ClaudeCodeDriver implements HostDriver {
   private readonly reuseProcess: boolean;
   private readonly capabilityFiles: readonly string[];
   private readonly lifecycleTimeoutMs: number;
+  private supportsResume: boolean | undefined;
   private runtime: ClaudeRuntime | undefined;
 
   constructor(options: ClaudeDriverOptions = {}) {
@@ -188,6 +189,7 @@ export class ClaudeCodeDriver implements HostDriver {
       try { version = await this.readCliVersion(this.executable); } catch { version = ""; }
     }
     const supports = (option: string) => help.includes(option);
+    this.supportsResume = supports("--resume");
     if (this.capabilityFiles.length && !supports("--append-system-prompt-file") && !supports("--append-system-prompt[-file]")) {
       throw new Error("Fixed capability background requires Claude --append-system-prompt-file support");
     }
@@ -216,6 +218,9 @@ export class ClaudeCodeDriver implements HostDriver {
 
   async startInvocation(input: InvocationInput): Promise<InvocationHandle> {
     if (!input.prompt.trim()) throw new Error("Invocation prompt must not be empty");
+    if (input.resumeSessionId !== undefined && this.supportsResume === false) {
+      throw new Error("The installed Claude CLI does not support --resume");
+    }
     const workspace = path.resolve(input.workspace);
     if (!existsSync(workspace) || !statSync(workspace).isDirectory()) {
       throw new Error(`Workspace is not a directory: ${workspace}`);

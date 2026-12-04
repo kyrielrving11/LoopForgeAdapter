@@ -80,9 +80,13 @@ loopforge-adapter resume --workspace "C:\work\my-project" --loop-id loop-... --c
 
 Supply the same `--loopforge-cli`, `--mcp-config` and `--capability-file` options again if required.
 The CLI defaults to `invocationLost: true`, letting LoopForge reconstruct
-the current invocation. It does not resume a Claude transcript or need an
-adapter state file. After an abrupt exit, LoopForge still decides lease and
-recovery eligibility; do not edit its Vault to bypass those checks.
+the current invocation. When the existing Claude session is still resumable,
+pass its ID printed at startup with `--claude-session-id ID`; the adapter runs
+`claude --resume ID` and sends `invocationLost: false`. This is accepted only
+for `same_invocation` or `same_round_retry` prompts. If the session is gone,
+use the default cold recovery. LoopForge still decides whether its loop is
+resumable; do not edit the Vault or manufacture another round to bypass that
+decision.
 
 ## Choose a runtime mode
 
@@ -102,12 +106,20 @@ receipt fails closed; reuse can fall back to a confirmed host restart. The
 digest is volatile and never becomes LoopForge history. This checks input
 observed by the hook, not provider receipt or model understanding.
 
-`same_round_retry` is delivered inside the current conversation.
-`fresh_invocation` creates a new one, which may still represent the same
-logical round. LoopForge decides these boundaries. Host reuse preserves
-services and skill availability, not prior dialogue, tool outputs, expanded
+`same_invocation` (L1) and `same_round_retry` (L0) return through the
+`loopforge_next` MCP result to the current Claude session. The adapter keeps
+that invocation and the MCP server running; it does not clear the transcript
+or call `invocationLost`. `fresh_invocation` (L2) withholds the old result and
+starts a clean Claude session. In `reuse` mode, `/clear` creates that session
+inside the same PTY. A fresh session may still represent the same logical
+round. LoopForge decides these boundaries. Host reuse preserves services and skill availability, not prior dialogue, tool outputs, expanded
 skill bodies, implicit habits or guaranteed provider KV/prefix cache hits.
 Explicitly selected reference text can be supplied separately as described below.
+
+Set `LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG` to a JSONL path for lifecycle audit
+events. They include submitted `next_context`, returned prompt mode/level/hash/
+size, native session hash changes, actual `--resume` use and the `invocationLost`
+decision. Prompt and evaluation bodies are omitted.
 
 ## Fixed capability references
 
@@ -215,6 +227,7 @@ Use `loopforge-adapter help` or root `--help`. `start --help` is not supported.
 | --- | --- |
 | `--workspace DIR` | Target workspace; defaults to cwd |
 | `--claude-runtime restart\|reuse` | Host mode; defaults to restart |
+| `--claude-session-id ID` | Resume an existing Claude transcript with `resume` |
 | `--mcp-config FILE` | Explicit ordinary MCP configuration |
 | `--capability-file FILE` | Repeatable original UTF-8 capability references; 64 KiB total rendered limit |
 | `--loopforge-cli FILE` | Built LoopForge `dist/cli.js` entrypoint |

@@ -21,6 +21,7 @@ Options:
   --mcp-config FILE               Existing Claude MCP config to extend
   --capability-file FILE          Preload explicit UTF-8 capability documentation (repeatable)
   --claude-runtime MODE           restart (default) or reuse with native session hooks
+  --claude-session-id ID           resume this Claude session (resume command only)
   --loopforge-command COMMAND     LoopForge MCP command (default: loopforge)
   --loopforge-cli FILE            Use this LoopForge dist/cli.js entrypoint
   --loopforge-arg ARG             Prefix argument for --loopforge-command (repeatable)
@@ -47,6 +48,7 @@ export interface AdapterCliOptions {
   loopforgeCliPath?: string;
   mcpConfigPath?: string;
   claudeRuntime: "restart" | "reuse";
+  claudeSessionId?: string;
   capabilityFiles: string[];
   input: Record<string, unknown>;
 }
@@ -88,6 +90,7 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   let loopforgeCliPath: string | undefined;
   let mcpConfigPath: string | undefined;
   let claudeRuntime: "restart" | "reuse" = "restart";
+  let claudeSessionId: string | undefined;
   const capabilityFiles: string[] = [];
   let inputJson: string | undefined;
   let inputFile: string | undefined;
@@ -115,6 +118,8 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
       if (mode !== "restart" && mode !== "reuse") throw new Error("--claude-runtime must be restart or reuse");
       claudeRuntime = mode;
       index = nextIndex;
+    } else if (flag === "--claude-session-id") {
+      [claudeSessionId, index] = value(args, index, flag);
     } else if (flag === "--loopforge-command") {
       [loopforgeCommand, index] = value(args, index, flag);
     } else if (flag === "--loopforge-cli") {
@@ -160,6 +165,12 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   }
 
   workspace = existingDirectory(workspace);
+  if (claudeSessionId !== undefined && command !== "resume") {
+    throw new Error("--claude-session-id is only valid with resume");
+  }
+  if (claudeSessionId !== undefined && !claudeSessionId.trim()) {
+    throw new Error("--claude-session-id must not be empty");
+  }
   if (mcpConfigPath !== undefined) mcpConfigPath = path.resolve(mcpConfigPath);
   if (inputJson !== undefined && inputFile !== undefined) throw new Error("Use only one of --input-json and --input-file");
   const convenienceUsed = task !== undefined || loopId !== undefined || maxRounds !== undefined ||
@@ -186,6 +197,9 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
     if (invocationLost) input.invocationLost = true;
     if (currentUserInstruction !== undefined) input.currentUserInstruction = currentUserInstruction;
   }
+  if (claudeSessionId && input.invocationLost === true) {
+    throw new Error("--claude-session-id cannot be combined with invocationLost: true");
+  }
 
   return {
     command,
@@ -193,6 +207,7 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
     loopforgeCommand,
     loopforgeArgs,
     claudeRuntime,
+    ...(claudeSessionId === undefined ? {} : { claudeSessionId }),
     capabilityFiles,
     ...(loopforgeCliPath === undefined ? {} : { loopforgeCliPath }),
     ...(mcpConfigPath === undefined ? {} : { mcpConfigPath }),
@@ -259,14 +274,27 @@ async function drive(
   let exitCode: number | undefined;
   const experimentLog = process.env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG;
   const driveStartedAt = performance.now();
+  let previousSessionHash: string | undefined;
   const observe = (event: HostEvent, pid: number): void => {
-    if (!experimentLog) return;
-    if (event.type === "output") return;
-    const record: Record<string, unknown> = { elapsedMs: Math.round(performance.now() - driveStartedAt), type: event.type };
     if (event.type === "started") {
-      record.pid = event.pid;
-      record.sessionHash = createHash("sha256").update(event.sessionId).digest("hex");
-    } else if (event.type === "exited") {
+      const sessionHash = createHash("sha256").update(event.sessionId).digest("hex");
+      process.stderr.write(`[LoopForge Adapter] Claude session ${event.resumed ? "resumed" : "started"}: ${event.sessionId}\n`);
+      if (!experimentLog) { previousSessionHash = sessionHash; return; }
+      const record: Record<string, unknown> = {
+        elapsedMs: Math.round(performance.now() - driveStartedAt), type: event.type,
+        pid: event.pid, sessionHash, resumed: event.resumed === true,
+        claudeResumeUsed: event.resumed === true,
+        ...(previousSessionHash === undefined ? {} : {
+          previousSessionHash, sessionChanged: previousSessionHash !== sessionHash,
+        }),
+      };
+      previousSessionHash = sessionHash;
+      appendFileSync(experimentLog, `${JSON.stringify(record)}\n`, "utf8");
+      return;
+    }
+    if (!experimentLog || event.type === "output") return;
+    const record: Record<string, unknown> = { elapsedMs: Math.round(performance.now() - driveStartedAt), type: event.type };
+    if (event.type === "exited") {
       record.pid = pid;
       record.exitCode = event.exitCode;
     } else if (event.type === "stopping" || event.type === "turn_ended") {
@@ -339,8 +367,14 @@ export async function run(argv = process.argv.slice(2)): Promise<number> {
     host: new ClaudeCodeDriver({ reuseProcess: parsed.claudeRuntime === "reuse", capabilityFiles: parsed.capabilityFiles }),
     loopforge,
     workspace: parsed.workspace,
+    ...(parsed.claudeSessionId === undefined ? {} : { resumeSessionId: parsed.claudeSessionId }),
     ...(parsed.mcpConfigPath === undefined ? {} : { mcpConfigPath: parsed.mcpConfigPath }),
     onTerminalResult: printResult,
+    ...(process.env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG ? {
+      onAudit: (event) => appendFileSync(process.env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG!, `${JSON.stringify({
+        ...event, action: event.type, type: "adapter_audit", at: new Date().toISOString(),
+      })}\n`, "utf8"),
+    } : {}),
   });
   let interrupt: Promise<unknown> | undefined;
   const onInterrupt = () => {
@@ -357,7 +391,7 @@ export async function run(argv = process.argv.slice(2)): Promise<number> {
   try {
     const input = parsed.command === "start"
       ? parsed.input
-      : { ...parsed.input, invocationLost: parsed.input.invocationLost ?? true };
+      : { ...parsed.input, invocationLost: parsed.input.invocationLost ?? (parsed.claudeSessionId === undefined) };
     const invocation = parsed.command === "start"
       ? await supervisor.start(input)
       : await supervisor.resume(input);

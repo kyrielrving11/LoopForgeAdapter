@@ -59,6 +59,7 @@ test("restart Claude confirms native startup, preserves exact prompt, isolates c
   try {
     assert.equal(spawned[1].at(-1), "exact prompt\nwith newline");
     assert.ok(!spawned[1].includes("--print"));
+    assert.ok(!spawned[1].includes("--resume"));
     assert.ok(!spawned[1].includes("--append-system-prompt"));
     const settingsPath = spawned[1][spawned[1].indexOf("--settings") + 1]!;
     const settings = readFileSync(settingsPath, "utf8");
@@ -74,6 +75,46 @@ test("restart Claude confirms native startup, preserves exact prompt, isolates c
     await driver.stopInvocation(handle, "terminal");
     assert.throws(() => readFileSync(settingsPath, "utf8"));
     assert.throws(() => handle.write("late input"), /ended/);
+  } finally { pty.kill(); }
+}));
+
+test("Claude resumes the requested native session and confirms its identity and exact prompt", async () => fixture(async (directory) => {
+  const pty = new FakePty();
+  let spawned!: Parameters<PtyFactory>;
+  let endpoint!: ClaudeHookEndpoint;
+  let startupContext = "";
+  const sessionId = "saved-claude-session";
+  const driver = new ClaudeCodeDriver({ executable: "claude", lifecycleTimeoutMs: 1000,
+    ptyFactory: (...args) => {
+      spawned = args;
+      endpoint = { address: args[2].env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: args[2].env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
+      setImmediate(() => { void (async () => {
+        const response = await callClaudeLifecycleHook(endpoint, { hook_event_name: "SessionStart", source: "resume", session_id: sessionId, cwd: directory });
+        startupContext = ((response.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "";
+        await callClaudeLifecycleHook(endpoint, { hook_event_name: "UserPromptSubmit", session_id: sessionId, cwd: directory,
+          promptHash: claudePromptHash(args[1].at(-1)!) });
+      })(); });
+      return pty;
+    },
+    stopProcessTree: async () => pty.kill(),
+  });
+  const invocation = await driver.startInvocation({
+    prompt: "continued L1 prompt",
+    metadata: { contextMode: "same_invocation", contextReason: "agent_continuation", level: "l1" },
+    workspace: directory,
+    resumeSessionId: sessionId,
+  });
+  try {
+    assert.equal(spawned[1][0], "--resume");
+    assert.equal(spawned[1][1], sessionId);
+    assert.ok(!spawned[1].includes("--session-id"));
+    assert.equal(spawned[1].at(-1), "continued L1 prompt");
+    assert.equal(invocation.sessionId, sessionId);
+    assert.match(startupContext, /"priorConversation":"available"/);
+    await driver.stopInvocation(invocation, "terminal");
+    const events = [];
+    for await (const event of invocation) events.push(event);
+    assert.ok(events.some((event) => event.type === "started" && event.resumed === true));
   } finally { pty.kill(); }
 }));
 
@@ -139,6 +180,20 @@ test("Claude capability probe requires lifecycle configuration flags in both mod
     assert.equal((await old.probe()).cleanConversation, false);
   }
 });
+
+test("Claude refuses session resume when the installed CLI does not advertise --resume", async () => fixture(async (directory) => {
+  let spawned = false;
+  const driver = new ClaudeCodeDriver({ executable: "claude", readCliVersion: async () => "2.1.323 (Claude Code)",
+    readCliHelp: async () => "--session-id --mcp-config --settings --setting-sources --strict-mcp-config --disallowedTools --plugin-dir",
+    ptyFactory: () => { spawned = true; return new FakePty(); },
+  });
+  await driver.probe();
+  await assert.rejects(driver.startInvocation({
+    prompt: "continued prompt", metadata: { contextMode: "same_invocation", contextReason: "agent_continuation" },
+    workspace: directory, resumeSessionId: "saved-session",
+  }), /does not support --resume/);
+  assert.equal(spawned, false);
+}));
 
 test("configured capability files require a readable source and native append-file support before a host starts", async () => fixture(async (directory) => {
   const source = path.join(directory, "SKILL.md");

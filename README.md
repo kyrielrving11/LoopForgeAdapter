@@ -46,17 +46,20 @@ assert that `loopforge-adapter` is published on npm.
 | `reuse` | Native `/clear` with confirmed old/new session events | Kept alive when clear succeeds |
 
 Choose reuse with `--claude-runtime reuse`. A failed clear falls back to a
-confirmed host restart. `same_round_retry` stays in the current invocation;
-LoopForge alone decides when a fresh invocation is required.
+confirmed host restart. `same_invocation` (L1) and `same_round_retry` (L0)
+return through the MCP tool result to the same Claude session. Only
+`fresh_invocation` (L2) creates a clean model session; LoopForge determines
+that boundary from the submitted `next_context` and loop state.
 
 Startup and replacement also wait for Claude's `UserPromptSubmit` hook to
 confirm the exact prompt digest. Tools stay closed until confirmation; a
 missing or mismatched receipt cannot silently complete delivery. The digest
 is kept only in memory and does not enter LoopForge history.
 
-The workspace and installed skill files remain available. Previous dialogue,
-tool outputs and uncommitted reasoning are not replayed. Round facts come from
-LoopForge's current prompt and live schemas. The adapter keeps structured
+The workspace and installed skill files remain available. A clean invocation
+does not replay previous dialogue, tool outputs or uncommitted reasoning; an
+explicit `--claude-session-id` resume keeps that native transcript. Round facts
+come from LoopForge's current prompt and live schemas. The adapter keeps structured
 metadata for routing but exposes only a fixed host-boundary note to the model;
 handles, IDs and dynamic round metadata are not replayed as memory. Host reuse
 does not preserve implicit model habits or guarantee KV/prefix cache hits.
@@ -74,6 +77,11 @@ resume later with:
 ```powershell
 loopforge-adapter resume --workspace "C:\path\to\project" --loop-id loop-... --claude-runtime reuse
 ```
+
+To continue a still-available Claude transcript after the adapter process has
+ended, add `--claude-session-id ID` using the ID printed when that Claude
+session started. The adapter resumes that exact model session without
+reporting `invocationLost` to LoopForge.
 
 Add `--loopforge-cli` again if LoopForge is not installed. Ordinary MCP servers
 require an explicit `--mcp-config FILE`; the adapter supplies its own private

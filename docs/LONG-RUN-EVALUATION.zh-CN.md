@@ -182,8 +182,9 @@ watchdog 影响；两次都在 provider 流未完成时失败，排除为 watchd
 以宣称所有项目、平台或模型都获益。
 
 如果日后加入普通 Claude 连续对话作为参考组，要明确其缺少
-LoopForge 治理这一混杂因素。不得为了制造“连续对话基线”而让
-适配器忽略 LoopForge 的 `fresh_invocation`。
+LoopForge 治理这一混杂因素。适配器必须尊重 LoopForge 的
+`fresh_invocation`，只在 `same_invocation` / `same_round_retry` 时继续
+已有 Claude session。
 
 优先根据证据选择后续工作：交付故障改传输，服务状态残留改明确的
 服务生命周期策略，环境漂移改版本/内容一致性校验；只有已提交信息

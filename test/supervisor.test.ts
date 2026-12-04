@@ -70,7 +70,7 @@ class FakeLoopForge implements LoopForgeMcpClient {
   }
 }
 
-const prompt = (text: string, mode: "same_round_retry" | "fresh_invocation") => ({
+const prompt = (text: string, mode: "same_invocation" | "same_round_retry" | "fresh_invocation") => ({
   content: [
     { type: "text", text },
     { type: "text", text: JSON.stringify({
@@ -158,6 +158,88 @@ test("Supervisor keeps same-round retry in the same invocation", async () => tem
     if (result.kind === "deliver") assert.equal(result.invocationId, "invocation-1");
     assert.equal(host.starts.length, 1);
     assert.equal(host.stops.length, 0);
+  } finally {
+    await supervisor.stop();
+  }
+}));
+
+test("Supervisor keeps same-invocation continuation in the same Claude session and audits the boundary", async () => tempWorkspace(async (workspace) => {
+  const host = new FakeHost();
+  const audit: Array<Record<string, unknown>> = [];
+  const loopforge = new FakeLoopForge([
+    prompt("first", "fresh_invocation"),
+    { content: [
+      { type: "text", text: "continuation" },
+      { type: "text", text: JSON.stringify({
+        contextMode: "same_invocation", contextReason: "agent_continuation", level: "l1",
+      }) },
+    ] },
+  ]);
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace, onAudit: (event) => audit.push(event) });
+  try {
+    await supervisor.start({ task: "do work" });
+    const result = await supervisor.handleAgentToolCall("loopforge_next", {
+      evaluation: { next_context: "same_invocation" },
+    });
+    assert.equal(result.kind, "deliver");
+    if (result.kind === "deliver") assert.equal(result.invocationId, "invocation-1");
+    assert.equal(host.starts.length, 1);
+    assert.equal(host.stops.length, 0);
+    const event = audit.find((entry) => entry.type === "next_result");
+    assert.equal(event?.next_context, "same_invocation");
+    assert.equal(event?.contextMode, "same_invocation");
+    assert.equal(event?.level, "l1");
+    assert.equal(event?.sessionChanged, false);
+  } finally {
+    await supervisor.stop();
+  }
+}));
+
+test("Supervisor resumes LoopForge and Claude together without declaring the model invocation lost", async () => tempWorkspace(async (workspace) => {
+  const host = new FakeHost();
+  const audit: Array<Record<string, unknown>> = [];
+  const loopforge = new FakeLoopForge([{
+    content: [
+      { type: "text", text: "held L1 prompt" },
+      { type: "text", text: JSON.stringify({
+        contextMode: "same_invocation", contextReason: "agent_continuation", level: "l1",
+      }) },
+    ],
+  }]);
+  const supervisor = new LoopForgeSupervisor({
+    host, loopforge, workspace, resumeSessionId: "claude-existing", onAudit: (event) => audit.push(event),
+  });
+  try {
+    await supervisor.resume({ loopId: "loop-existing", invocationLost: false });
+    assert.equal(host.starts[0]?.resumeSessionId, "claude-existing");
+    assert.deepEqual(loopforge.arguments[0], { loopId: "loop-existing", invocationLost: false });
+    const request = audit.find((event) => event.type === "loopforge_request");
+    assert.equal(request?.invocationLost, false);
+    const delivery = audit.find((event) => event.type === "prompt_result");
+    assert.equal(delivery?.contextMode, "same_invocation");
+    assert.equal(delivery?.level, "l1");
+    assert.equal(delivery?.invocationLostExpected, false);
+    assert.equal(delivery?.invocationLostCorrect, true);
+    assert.equal(delivery?.claudeResumeUsed, true);
+  } finally {
+    await supervisor.stop();
+  }
+}));
+
+test("Supervisor rejects a continuing LoopForge prompt if resume would invent a missing Claude conversation", async () => tempWorkspace(async (workspace) => {
+  const host = new FakeHost();
+  const loopforge = new FakeLoopForge([{
+    content: [
+      { type: "text", text: "held L1 prompt" },
+      { type: "text", text: JSON.stringify({
+        contextMode: "same_invocation", contextReason: "agent_continuation", level: "l1",
+      }) },
+    ],
+  }]);
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
+  try {
+    await assert.rejects(supervisor.resume({ loopId: "loop-existing", invocationLost: false }), /needs the existing Claude session/);
+    assert.equal(host.starts.length, 0);
   } finally {
     await supervisor.stop();
   }

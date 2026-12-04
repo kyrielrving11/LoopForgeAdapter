@@ -19,6 +19,8 @@ export interface InvocationInput {
   prompt: string;
   metadata: Record<string, unknown>;
   workspace: string;
+  /** Resume an existing native Claude transcript instead of creating one. */
+  resumeSessionId?: string;
   mcpConfigPath?: string;
   bridge?: InvocationBridgeConfig;
   env?: NodeJS.ProcessEnv;
@@ -38,7 +40,7 @@ export type InvocationStopReason =
   | "adapter_error";
 
 export type HostEvent =
-  | { type: "started"; pid: number; sessionId: string }
+  | { type: "started"; pid: number; sessionId: string; resumed?: boolean }
   | { type: "output"; data: string }
   | { type: "diagnostic"; message: string }
   /** Native turn ended; this is neither a LoopForge submission nor completion. */
