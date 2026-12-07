@@ -3,11 +3,18 @@ import type { ClaudeHookInput } from "./claude-lifecycle.js";
 
 interface Execution { name: string; admission?: string }
 
+const TERMINAL_BACKGROUND_STATES = new Set([
+  "completed", "complete", "succeeded", "success", "failed", "error", "stopped",
+  "cancelled", "canceled", "terminated",
+]);
+const TERMINAL_BACKGROUND_EVENTS = new Set(["TaskCompleted"]);
+
 /** Volatile execution ownership only: no arguments, results, claims or history. */
 export class ClaudeExecutionBoundary {
   private readonly tools = new Map<string, Execution>();
   private readonly agents = new Set<string>();
   private readonly admissions = new Map<string, string>();
+  private readonly backgroundTasks = new Set<string>();
   private submitting = false;
   private uncontained = false;
   constructor(private readonly bridgeName: string) {}
@@ -37,11 +44,29 @@ export class ClaudeExecutionBoundary {
       else this.uncontained = true;
     } else if (event.hook_event_name === "SubagentStop") {
       if (event.agent_id) this.agents.delete(event.agent_id);
-    } else if (["PostToolUse", "PostToolUseFailure", "PermissionDenied"].includes(event.hook_event_name)) {
-      if (event.background) this.uncontained = true;
+    } else if (["PostToolUse", "PostToolUseFailure", "PermissionDenied", ...TERMINAL_BACKGROUND_EVENTS].includes(event.hook_event_name)) {
+      this.observeBackgroundTask(event);
       const execution = event.tool_use_id ? this.tools.get(event.tool_use_id) : undefined;
       if (execution?.admission) this.admissions.delete(execution.admission);
       if (event.tool_use_id) this.tools.delete(event.tool_use_id);
+    }
+  }
+
+  private observeBackgroundTask(event: ClaudeHookInput): void {
+    const id = event.backgroundTaskId;
+    if (!id) {
+      // A background signal without a stable task identity cannot be retired
+      // safely. Preserve the fail-closed behavior for that case.
+      if (event.background || TERMINAL_BACKGROUND_EVENTS.has(event.hook_event_name)) this.uncontained = true;
+      return;
+    }
+    const state = event.backgroundTaskState?.trim().toLowerCase();
+    const terminal = TERMINAL_BACKGROUND_EVENTS.has(event.hook_event_name) ||
+      (state !== undefined && TERMINAL_BACKGROUND_STATES.has(state));
+    if (terminal) this.backgroundTasks.delete(id);
+    else if (event.background || state === "running" || state === "started" ||
+        state === "async_launched" || state === "remote_launched") {
+      this.backgroundTasks.add(id);
     }
   }
 
@@ -51,7 +76,7 @@ export class ClaudeExecutionBoundary {
     if (!id || !execution || execution.name !== `mcp__${this.bridgeName}__${name}` || this.submitting) {
       throw new Error("LoopForge tool call has no current main-Agent execution admission");
     }
-    if (name === "loopforge_next" && (this.uncontained || this.agents.size || this.tools.size !== 1)) {
+    if (name === "loopforge_next" && (this.uncontained || this.backgroundTasks.size || this.agents.size || this.tools.size !== 1)) {
       throw new Error("LoopForge submission blocked: foreground tools/subagents must finish and no uncontained background work may remain");
     }
     this.admissions.delete(admission!);
@@ -60,6 +85,6 @@ export class ClaudeExecutionBoundary {
   }
 
   canReplace(): boolean {
-    return !this.uncontained && !this.agents.size && this.tools.size <= 1 && [...this.tools.values()].every((tool) => tool.name === `mcp__${this.bridgeName}__loopforge_next`);
+    return !this.uncontained && !this.backgroundTasks.size && !this.agents.size && this.tools.size <= 1 && [...this.tools.values()].every((tool) => tool.name === `mcp__${this.bridgeName}__loopforge_next`);
   }
 }

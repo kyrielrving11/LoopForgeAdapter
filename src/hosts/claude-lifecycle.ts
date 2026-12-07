@@ -17,6 +17,10 @@ export interface ClaudeHookInput {
   promptHash?: string;
   /** Execution-control signal only, never an input/output payload. */
   background?: boolean;
+  /** Host task identity for tracking asynchronous execution ownership. */
+  backgroundTaskId?: string;
+  /** Host task lifecycle state; only control metadata, never task output. */
+  backgroundTaskState?: string;
 }
 
 export interface ClaudeHookEndpoint { address: string; token: string }

@@ -139,6 +139,7 @@ export class ClaudeRuntime {
         PostToolUse: [{ hooks: [hook] }], PostToolUseFailure: [{ hooks: [hook] }], PermissionDenied: [{ hooks: [hook] }],
         SubagentStart: [{ hooks: [hook] }], SubagentStop: [{ hooks: [hook] }],
         Stop: [{ hooks: [hook] }], StopFailure: [{ hooks: [hook] }],
+        TaskCompleted: [{ hooks: [hook] }],
       } }), { mode: 0o600 });
       const ready = this.expect(input.resumeSessionId ? "resume" : "startup", input.metadata);
       const delivered = this.expectPrompt(input.prompt);

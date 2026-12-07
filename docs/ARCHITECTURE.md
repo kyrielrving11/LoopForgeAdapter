@@ -90,18 +90,20 @@ and the information supplied to it.
 
 ## Execution ownership
 
-The hook relay sends session/tool/subagent identifiers, background flags and
-prompt digests, not prompt text, tool inputs, results or transcript bodies,
-to the lifecycle server. It adds a one-use admission locally to main-Agent
+The hook relay sends session/tool/subagent identifiers, background task IDs and
+allowlisted lifecycle states, background flags and prompt digests, not prompt
+text, tool inputs, results or transcript bodies, to the lifecycle server. It adds a one-use admission locally to main-Agent
 governance calls. The bridge
 removes that private field before forwarding the original payload to
 LoopForge. This admission is separate from LoopForge's submission handle.
 
-Before `loopforge_next`, foreground tools and subagents must finish; known
-uncontained background execution blocks submission. While submission is in
-progress, no new tools may start. A child Agent may use foreground tools but
-cannot call LoopForge governance tools. The supervisor rechecks invocation
-ownership inside its queue before forwarding.
+Before `loopforge_next`, foreground tools and subagents must finish; tracked
+background tasks block submission until an explicit terminal task state or
+`TaskCompleted` hook arrives. A background signal without a stable task ID
+remains uncontained and blocks submission. While submission is in progress,
+no new tools may start. A child Agent may use foreground tools but cannot call
+LoopForge governance tools. The supervisor rechecks invocation ownership inside
+its queue before forwarding.
 
 These controls cover host-observed execution. They are not an OS sandbox and
 cannot attest arbitrary detached processes or remote jobs.

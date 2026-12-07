@@ -66,3 +66,21 @@ test("failed and permission-denied tools release execution ownership; async outc
   assert.equal(boundary.canReplace(), false);
   assert.throws(() => boundary.begin("loopforge_next", token), /uncontained/);
 });
+
+test("a tracked background task stops blocking after an explicit completion event", () => {
+  const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+  boundary.observe(Object.assign(event("PostToolUse", "launch", "Bash", { background: true }), {
+    backgroundTaskId: "task-1",
+    backgroundTaskState: "running",
+  }));
+  assert.equal(boundary.canReplace(), false);
+
+  boundary.observe(Object.assign(event("PostToolUse", "poll", "TaskOutput"), {
+    backgroundTaskId: "task-1",
+    backgroundTaskState: "completed",
+  }));
+  assert.equal(boundary.canReplace(), true);
+
+  const token = admission(boundary.preTool(event("PreToolUse", "submit", submit)));
+  boundary.begin("loopforge_next", token)();
+});
