@@ -100,6 +100,9 @@ export class StdioMcpClient implements LoopForgeMcpClient {
     const child = this.spawnProcess(this.options.command, this.options.args ?? [], spawnOptions);
     this.child = child;
     child.stdout.setEncoding("utf8");
+    // MCP servers may log to stderr. Drain it even when diagnostics are not
+    // retained, otherwise the OS pipe can fill and block the server process.
+    child.stderr.resume();
     this.lineReader = createInterface({ input: child.stdout, crlfDelay: Infinity });
     this.lineReader.on("line", (line) => this.handleLine(line));
     child.once("error", (error) => this.rejectPending(error instanceof Error ? error : new Error(String(error))));
