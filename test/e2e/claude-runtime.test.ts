@@ -121,7 +121,7 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
   }
 });
 
-for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "reuses" : "restarts"} its host with isolated hooks, memory, tools and subagents`, { skip: !enabled, timeout: 60000 }, async () => {
+for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "reuses" : "restarts"} its host with isolated adapter hooks and native tools`, { skip: !enabled, timeout: 60000 }, async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "loopforge-claude-acceptance-"));
   const workspace = path.join(directory, "workspace");
   const config = path.join(directory, "config");
@@ -208,7 +208,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     const toolName = toolNames.find((name) => needsSkill ? name === "Skill" : needsChild ? name === "Agent" : hasExternal ? name.endsWith("loopforge_next") : name.endsWith("environment"));
     const toolInput = needsStaticSkill ? { skill: "loopforge-static:boundary-static" } : needsPluginSkill ? { skill: "probe-plugin:boundary-extra" } : needsChild
       ? { description: "Foreground lifecycle probe", prompt: "FOREGROUND_CHILD_PROBE_624", subagent_type: "general-purpose", run_in_background: false } : {};
-    if (needsChild) assert.ok(!requests.at(-1)!.toolSchema.includes('"run_in_background"'), "background parameter must be absent from advertised tools");
+    if (needsChild) assert.ok(requests.at(-1)!.toolSchema.includes('"run_in_background"'), "native background parameter remains available");
     if (!toolName) { response.statusCode = 400; response.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Expected probe tool missing" } })); return; }
     const id = `tool_${requests.length}`;
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });

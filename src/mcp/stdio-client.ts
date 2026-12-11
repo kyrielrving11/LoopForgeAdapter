@@ -10,6 +10,10 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
+interface InitializeResult {
+  instructions?: string;
+}
+
 export interface StdioMcpClientOptions {
   command: string;
   args?: string[];
@@ -35,11 +39,16 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   private lineReader?: ReturnType<typeof createInterface>;
   private nextId = 1;
   private started: Promise<void> | undefined;
+  private instructions: string | undefined;
   private readonly pending = new Map<number, { resolve: (result: Record<string, unknown>) => void; reject: (error: Error) => void }>();
   private readonly spawnProcess: NonNullable<StdioMcpClientOptions["spawnProcess"]>;
 
   constructor(private readonly options: StdioMcpClientOptions) {
     this.spawnProcess = options.spawnProcess ?? ((command, args, spawnOptions) => spawn(command, args, spawnOptions));
+  }
+
+  getInstructions(): string | undefined {
+    return this.instructions;
   }
 
   async listTools(): Promise<McpToolDefinition[]> {
@@ -97,11 +106,12 @@ export class StdioMcpClient implements LoopForgeMcpClient {
     child.once("close", (code, signal) => {
       this.rejectPending(new Error(`MCP process exited (${code ?? "null"}, ${signal ?? "null"})`));
     });
-    await this.sendRequest("initialize", {
+    const initialized = await this.sendRequest("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
       clientInfo: { name: "loopforge-adapter", version: "0.1.0" },
     });
+    this.instructions = typeof initialized.instructions === "string" ? initialized.instructions : undefined;
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`);
   }
 

@@ -211,9 +211,12 @@ MCP 或自定义 agents。这里只保留技能可用性，不承诺下一会话
 配套脚本和显式调用行为保留，不能理解成对所有技能行为进行了净化。
 
 启动时仅导入环境、模型、权限、沙箱及认证 helper 等运行配置；
-源配置中的 hooks、自动记忆和输出风格不导入。后台任务、cron、
-workflows 等通道被关闭；提交前需等待前台工具和子 Agent 结束，
-子 Agent 不能调用 LoopForge 治理工具。
+源配置中的 hooks、自动记忆和输出风格不导入；同一 invocation 继续时仍保留
+Claude 原生对话历史。自动记忆保持关闭，避免新 invocation 载入前一 invocation
+的持久记忆。Claude 原生后台任务、workflows 和子 Agent 保持可用，适配器仅在
+LoopForge 提交或会话切换时等待可追踪的工作结束。子 Agent 不能调用
+LoopForge 治理工具。`CronCreate` 暂不可用，因为适配器无法观测计划任务何时
+完全退出。
 
 干净上下文不是空工作区，也不是操作系统沙箱。静态 `CLAUDE.md`、
 技能、文件仍可能可用；Agent 主动读取旧文件、外部服务返回自己的

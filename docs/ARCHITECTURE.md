@@ -97,13 +97,19 @@ governance calls. The bridge
 removes that private field before forwarding the original payload to
 LoopForge. This admission is separate from LoopForge's submission handle.
 
-Before `loopforge_next`, foreground tools and subagents must finish; tracked
-background tasks block submission until an explicit terminal task state or
-`TaskCompleted` hook arrives. A background signal without a stable task ID
-remains uncontained and blocks submission. While submission is in progress,
-no new tools may start. A child Agent may use foreground tools but cannot call
-LoopForge governance tools. The supervisor rechecks invocation ownership inside
-its queue before forwarding.
+Claude's native foreground and background tools, subagents, and workflows
+remain available. Auto-memory stays disabled so a fresh LoopForge invocation
+does not receive persisted memory from another invocation. Same-invocation
+continuations retain their native conversation history. The adapter observes
+execution lifecycle signals only to protect LoopForge boundaries. Before `loopforge_next`, foreground tools
+and subagents must finish. Tracked background tasks block submission until an
+explicit terminal task state or `TaskCompleted` hook arrives. A background
+signal without a stable task ID remains uncontained and blocks submission.
+While a LoopForge governance call is in progress, no new tools may start. Child
+Agents cannot call LoopForge governance tools. Recurring `CronCreate` tasks
+remain blocked because the host exposes no lifecycle identity that lets the
+adapter determine when a scheduled task is fully retired. The supervisor
+rechecks invocation ownership inside its queue before forwarding.
 
 These controls cover host-observed execution. They are not an OS sandbox and
 cannot attest arbitrary detached processes or remote jobs.

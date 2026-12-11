@@ -65,6 +65,24 @@ test("bridge withholds fresh prompts as supervisor decisions", async () => {
   if (decision.kind === "fresh_invocation") assert.equal(decision.classification.prompt, "fresh prompt");
 });
 
+test("bridge routes a fresh prompt returned by operator assistance", async () => {
+  const bridge = new LoopForgeMcpBridge({
+    async listTools() { return []; },
+    async callTool() {
+      return {
+        content: [
+          { type: "text", text: "answered held prompt" },
+          { type: "text", text: JSON.stringify({
+            contextMode: "fresh_invocation", contextReason: "invocation_recovery", level: "l2",
+          }) },
+        ],
+      };
+    },
+  });
+  const decision = await bridge.callAgentTool("loopforge_operator_assist", { operation: "respond" });
+  assert.equal(decision.kind, "fresh_invocation");
+});
+
 test("bridge rejects Agent calls to supervisor-owned lifecycle tools", async () => {
   const bridge = new LoopForgeMcpBridge(new FakeClient({ content: [] }));
   await assert.rejects(() => bridge.callAgentTool("loopforge_start", {}), /Supervisor-owned/);

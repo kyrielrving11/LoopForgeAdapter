@@ -139,13 +139,7 @@ export function claudeIsolation(workspace: string, supplied: NodeJS.ProcessEnv |
   if (env.CLAUDE_CODE_SIMPLE === "1" || env.CLAUDE_CODE_SAFE_MODE === "1") {
     throw new Error("Claude bare/safe mode disables the adapter lifecycle hooks");
   }
-  Object.assign(env, {
-    CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
-    CLAUDE_CODE_DISABLE_AGENT_VIEW: "1", CLAUDE_CODE_DISABLE_BG_EXIT_HANDOFF: "1",
-    CLAUDE_CODE_DISABLE_CRON: "1", CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND: "1",
-    CLAUDE_CODE_DISABLE_WORKFLOWS: "1", CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER: "1",
-    CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: "0",
-  });
+  Object.assign(env, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
   return { settings: { ...settings, autoMemoryEnabled: false }, env,
     pluginIds: Object.entries(enabledPlugins).filter(([, enabled]) => enabled === true).map(([id]) => id) };
 }

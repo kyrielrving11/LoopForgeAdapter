@@ -70,7 +70,8 @@ test("restart Claude confirms native startup, preserves exact prompt, isolates c
     assert.match(startupContext, /"workspace":"continues_across_invocations"/);
     assert.ok(!startupContext.includes("private-handle"));
     assert.equal(spawned[2].env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
-    assert.equal(spawned[2].env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
+    assert.equal(spawned[2].env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, undefined);
+    assert.ok(!spawned[1].includes("--disallowedTools=Monitor,CronCreate"));
     assert.equal(spawned[2].env.ANTHROPIC_MODEL, "deepseek-flash[1m]");
     await driver.stopInvocation(handle, "terminal");
     assert.throws(() => readFileSync(settingsPath, "utf8"));

@@ -31,6 +31,7 @@ export interface InvocationBridgeConfig {
   command: string;
   args: string[];
   env: NodeJS.ProcessEnv;
+  instructions?: string;
 }
 
 export type InvocationStopReason =
@@ -64,6 +65,8 @@ export interface HostDriver {
   stopInvocation(handle: InvocationHandle, reason: InvocationStopReason): Promise<void>;
   /** Validate one-use execution ownership before forwarding; release on reply. */
   beginToolCall?(handle: InvocationHandle, name: string, admission?: string): () => void;
+  /** Replace the volatile held prompt used if this session is compacted. */
+  updatePrompt?(handle: InvocationHandle, prompt: string): void;
   /** Retire the old context and confirm the replacement session and input. */
   replaceInvocation?(handle: InvocationHandle, input: InvocationInput): Promise<InvocationHandle>;
 }

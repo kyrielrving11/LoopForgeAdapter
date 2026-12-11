@@ -41,6 +41,7 @@ class FakeHost implements HostDriver {
   readonly id = "fake";
   readonly starts: InvocationInput[] = [];
   readonly stops: Array<{ invocation: InvocationHandle; reason: InvocationStopReason }> = [];
+  readonly promptUpdates: Array<{ invocation: InvocationHandle; prompt: string }> = [];
   private nextId = 1;
   onStop?: () => void;
   constructor(private readonly reported = capabilities) {}
@@ -53,13 +54,17 @@ class FakeHost implements HostDriver {
     this.stops.push({ invocation, reason });
     this.onStop?.();
   }
+  updatePrompt(invocation: InvocationHandle, prompt: string): void {
+    this.promptUpdates.push({ invocation, prompt });
+  }
 }
 
 class FakeLoopForge implements LoopForgeMcpClient {
   readonly calls: string[] = [];
   readonly arguments: Array<Record<string, unknown>> = [];
   private nextResults: Record<string, unknown>[];
-  constructor(results: Record<string, unknown>[]) { this.nextResults = [...results]; }
+  constructor(results: Record<string, unknown>[], private readonly instructions?: string) { this.nextResults = [...results]; }
+  getInstructions(): string | undefined { return this.instructions; }
   async listTools() { return []; }
   async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown> & { content: Array<{ type: string; text: string }> }> {
     this.calls.push(name);
@@ -122,6 +127,32 @@ test("Supervisor starts from LoopForge and delivers exact prompt metadata", asyn
     assert.equal(host.starts[0]?.prompt, "first");
     assert.equal(host.starts[0]?.metadata.submissionHandle, "handle-first");
     assert.deepEqual(loopforge.calls, ["loopforge_start"]);
+  } finally {
+    await supervisor.stop();
+  }
+}));
+
+test("Supervisor passes live MCP instructions into the Claude bridge", async () => tempWorkspace(async (workspace) => {
+  const host = new FakeHost();
+  const loopforge = new FakeLoopForge([prompt("first", "fresh_invocation")], "Live LoopForge guidance");
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
+  try {
+    await supervisor.start({ task: "do work" });
+    assert.equal(host.starts[0]?.bridge?.instructions, "Live LoopForge guidance");
+  } finally {
+    await supervisor.stop();
+  }
+}));
+
+test("Supervisor refreshes the held prompt after a same-invocation result", async () => tempWorkspace(async (workspace) => {
+  const host = new FakeHost();
+  const loopforge = new FakeLoopForge([prompt("first", "fresh_invocation"), prompt("current", "same_invocation")]);
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
+  try {
+    const invocation = await supervisor.start({ task: "do work" });
+    assert.ok(invocation);
+    await supervisor.handleAgentToolCall("loopforge_next", { evaluation: { next_context: "same_invocation" } });
+    assert.equal(host.promptUpdates.at(-1)?.prompt, "current");
   } finally {
     await supervisor.stop();
   }

@@ -233,6 +233,49 @@ test("real LoopForge L1 same_invocation prompt stays in the current host invocat
   }
 });
 
+test("real LoopForge operator assistance response publishes a held prompt", { skip: lifecycleE2eSkip }, async () => {
+  const project = workspace();
+  const loopId = randomUUID();
+  const loopforge = client(project);
+  const host = new ScriptedHost();
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace: project });
+  try {
+    await supervisor.start({ loopId, task: "Ask for operator guidance.", maxRounds: 2 });
+    assert.match(host.starts[0]?.bridge?.instructions ?? "", /g-[a-f0-9]+/);
+    const initialHandle = submissionHandle(host);
+    const requested = await supervisor.handleAgentToolCall("loopforge_operator_assist", {
+      operation: "request",
+      submissionHandle: initialHandle,
+      question: "Should I continue?",
+      blocker: "The next action needs an operator decision.",
+    });
+    assert.equal(requested.kind, "deliver");
+    const requestBody = JSON.parse(requested.result.content?.[0]?.text ?? "{}");
+    assert.equal(requestBody.pauseReason, "operator_assistance");
+    assert.equal(typeof requestBody.requestId, "string");
+
+    const answered = await supervisor.handleAgentToolCall("loopforge_operator_assist", {
+      operation: "respond",
+      submissionHandle: initialHandle,
+      requestId: requestBody.requestId,
+      response: "Continue with the conservative option.",
+    });
+    assert.equal(answered.kind, "handoff");
+    assert.equal(host.starts.length, 2);
+    assert.deepEqual(host.stops.map((stop) => stop.reason), ["fresh_invocation"]);
+    const answeredPrompt = classifyLoopForgeNextResult(answered.result);
+    assert.equal(answeredPrompt.kind, "prompt");
+    if (answeredPrompt.kind === "prompt") {
+      assert.equal(answeredPrompt.metadata.contextMode, "fresh_invocation");
+      assert.equal(answeredPrompt.metadata.contextReason, "first_round");
+    }
+  } finally {
+    await supervisor.stop("adapter_error").catch(() => undefined);
+    await loopforge.close().catch(() => undefined);
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  }
+});
+
 test("real LoopForge pause and resume redeliver the same held round", { skip: lifecycleE2eSkip }, async () => {
   const project = workspace();
   const loopId = randomUUID();

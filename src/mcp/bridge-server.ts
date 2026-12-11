@@ -42,6 +42,13 @@ function endpointFromEnvironment(): BridgeControlEndpoint {
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 
+function instructionsForAgent(): string {
+  const lifecycle = "The Adapter owns LoopForge lifecycle start, resume, pause, and stop. ";
+  const upstream = process.env.LOOPFORGE_ADAPTER_INSTRUCTIONS;
+  return upstream ? `${lifecycle}${upstream}` :
+    `${lifecycle}Use the live LoopForge tools and schemas for round field meanings and decisions.`;
+}
+
 async function run(): Promise<void> {
   const control = new BridgeControlClient(endpointFromEnvironment());
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -57,7 +64,7 @@ async function run(): Promise<void> {
               : SUPPORTED_PROTOCOL_VERSIONS[0],
             capabilities: { tools: {} },
             serverInfo: { name: "loopforge-adapter-bridge", version: "0.1.0" },
-            instructions: "The Adapter owns LoopForge lifecycle start, resume, pause, and stop. Use the live LoopForge tools, schemas, prompt, and submission_guidance for all round field meanings and decisions.",
+            instructions: instructionsForAgent(),
           });
           return;
         case "ping":

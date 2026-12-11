@@ -11,6 +11,7 @@ export interface McpToolDefinition {
 }
 
 export interface LoopForgeMcpClient {
+  getInstructions?(): string | undefined;
   listTools(): Promise<McpToolDefinition[]>;
   callTool(name: string, args: Record<string, unknown>): Promise<McpToolResult>;
 }
@@ -42,9 +43,18 @@ export class LoopForgeMcpBridge {
       throw new Error(`Supervisor-owned LoopForge tool cannot be called by the Agent: ${name}`);
     }
     const result = await this.client.callTool(name, args);
-    if (name !== "loopforge_next") return { kind: "forward", result };
-
     const classification = classifyLoopForgeNextResult(result);
+    if (name !== "loopforge_next") {
+      if (classification.kind === "prompt") {
+        switch (classification.metadata.contextMode) {
+          case "same_invocation": return { kind: "same_invocation", classification, result };
+          case "same_round_retry": return { kind: "same_round_retry", classification, result };
+          case "fresh_invocation": return { kind: "fresh_invocation", classification, result };
+        }
+      }
+      return { kind: "forward", result };
+    }
+
     switch (classification.kind) {
       case "prompt": {
         switch (classification.metadata.contextMode) {

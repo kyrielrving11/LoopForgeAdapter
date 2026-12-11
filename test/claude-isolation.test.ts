@@ -9,7 +9,7 @@ import { claudeIsolation } from "../src/hosts/claude-isolation.js";
 import { ClaudeLifecycleServer, type ClaudeHookInput } from "../src/hosts/claude-lifecycle.js";
 
 
-test("launch isolation excludes injection settings, retains operational settings and forces memory/background off", () => {
+test("launch isolation excludes injected hooks and preserves host execution settings", () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "loopforge-isolation-"));
   const config = path.join(directory, "config");
   mkdirSync(config); mkdirSync(path.join(directory, ".claude"));
@@ -26,7 +26,7 @@ test("launch isolation excludes injection settings, retains operational settings
     assert.equal(settings.autoMemoryEnabled, false);
     assert.equal(settings.env, undefined);
     assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
-    assert.equal(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
+    assert.equal(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "0");
     assert.equal(env.ANTHROPIC_MODEL, "test-model");
     const permissions = settings.permissions as { deny: string[]; allow: string[] };
     assert.equal(permissions.deny.length, 2);

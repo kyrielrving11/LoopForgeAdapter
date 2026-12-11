@@ -42,14 +42,27 @@ test("execution admissions are one-use, tool-bound and absent in a new native se
   assert.throws(() => new ClaudeExecutionBoundary("loopforge-adapter").begin("loopforge_next", token), /no current/);
 });
 
-test("background requests, monitors and subagent governance are denied before execution", () => {
+test("native background work and monitoring remain available while cron and subagent governance stay contained", () => {
   const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
-  for (const input of [event("PreToolUse", "bg", "Bash", { background: true }), event("PreToolUse", "monitor", "Monitor"), event("PreToolUse", "cron", "CronCreate"), event("PreToolUse", "nested", submit, { agent_id: "child" })]) {
-    assert.match(JSON.stringify(boundary.preTool(input)), /deny/);
-  }
+  assert.doesNotMatch(JSON.stringify(boundary.preTool(event("PreToolUse", "bg", "Bash", { background: true }))), /deny/);
+  boundary.observe(event("PostToolUse", "bg", "Bash", { background: true, backgroundTaskId: "task-1", backgroundTaskState: "running" }));
+  assert.doesNotMatch(JSON.stringify(boundary.preTool(event("PreToolUse", "monitor", "Monitor"))), /deny/);
+  boundary.observe(event("PostToolUse", "monitor", "Monitor"));
+  assert.match(JSON.stringify(boundary.preTool(event("PreToolUse", "cron", "CronCreate"))), /deny/);
+  assert.match(JSON.stringify(boundary.preTool(event("PreToolUse", "nested", submit, { agent_id: "child" }))), /deny/);
+  assert.equal(boundary.canReplace(), false);
+  boundary.observe(event("TaskCompleted", "", "", { backgroundTaskId: "task-1" }));
   assert.equal(boundary.canReplace(), true);
   const token = admission(boundary.preTool(event("PreToolUse", "main", submit)));
   boundary.begin("loopforge_next", token)();
+});
+
+test("a prompt-returning LoopForge tool can hand off after its own call drains", () => {
+  const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+  const tool = "mcp__loopforge-adapter__loopforge_operator_assist";
+  const token = admission(boundary.preTool(event("PreToolUse", "assist", tool)));
+  boundary.begin("loopforge_operator_assist", token);
+  assert.equal(boundary.canReplace(), true);
 });
 
 test("failed and permission-denied tools release execution ownership; async outcomes fail closed", () => {

@@ -117,7 +117,10 @@ function prepareMcpConfig(
   const mergedServers = { ...(isRecord(servers) ? servers : {}), [bridgeServerName]: {
     command: bridge.command,
     args: bridge.args,
-    env: bridge.env,
+    env: {
+      ...bridge.env,
+      ...(bridge.instructions === undefined ? {} : { LOOPFORGE_ADAPTER_INSTRUCTIONS: bridge.instructions }),
+    },
   } };
   config = { ...config, mcpServers: mergedServers };
   const directory = mkdtempSync(path.join(os.tmpdir(), "loopforge-adapter-mcp-"));
@@ -250,6 +253,11 @@ export class ClaudeCodeDriver implements HostDriver {
   beginToolCall(handle: InvocationHandle, name: string, admission?: string): () => void {
     if (!this.runtime?.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
     return this.runtime.beginToolCall(name, admission);
+  }
+
+  updatePrompt(handle: InvocationHandle, prompt: string): void {
+    if (!this.runtime?.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
+    this.runtime.updatePrompt(handle, prompt);
   }
 
   async stopInvocation(handle: InvocationHandle, reason: InvocationStopReason): Promise<void> {

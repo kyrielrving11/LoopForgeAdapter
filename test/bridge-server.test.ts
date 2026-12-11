@@ -61,3 +61,36 @@ test("Claude-facing MCP bridge withholds a fresh boundary response", async () =>
     await server.close();
   }
 });
+
+test("Claude-facing MCP bridge includes upstream LoopForge instructions", async () => {
+  const server = new BridgeControlServer();
+  const endpoint = await server.listen(async (request) => {
+    if (request.type === "list_tools") {
+      return { type: "list_tools_result", requestId: request.requestId, tools: [] };
+    }
+    return { type: "call_tool_result", requestId: request.requestId, decision: { kind: "deliver", result: {} } };
+  });
+  const bridgePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/mcp/bridge-server.js");
+  const child = spawn(process.execPath, [bridgePath], {
+    env: {
+      ...process.env,
+      LOOPFORGE_ADAPTER_CONTROL_ENDPOINT: endpoint.address,
+      LOOPFORGE_ADAPTER_CONTROL_TOKEN: endpoint.token,
+      LOOPFORGE_ADAPTER_INSTRUCTIONS: "Live guidance id g-test.",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  child.stdout.setEncoding("utf8");
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const write = (message: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(message)}\n`);
+  try {
+    write({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } });
+    const initialized = JSON.parse(await readLine(lines));
+    assert.match(initialized.result.instructions, /Live guidance id g-test/);
+  } finally {
+    lines.close();
+    child.kill();
+    await once(child, "close");
+    await server.close();
+  }
+});

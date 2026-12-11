@@ -143,6 +143,12 @@ export class LoopForgeSupervisor {
       const release = this.host.beginToolCall?.(current, name, admission);
       try {
         const decision = await this.bridge.callAgentTool(name, args);
+        if (decision.kind === "forward") {
+          const promptResult = classifyLoopForgePromptResult(decision.result);
+          if (promptResult.kind === "prompt") {
+            this.host.updatePrompt?.(current, promptResult.prompt);
+          }
+        }
         const result = await this.applyAgentDecision(current, decision);
         if (name === "loopforge_next") this.auditNextResult(current, args, decision, result);
         return result;
@@ -248,6 +254,7 @@ export class LoopForgeSupervisor {
     control: { endpoint: { address: string; token: string }; server: BridgeControlServer },
     resumeSessionId?: string,
   ): InvocationInput {
+    const instructions = this.loopforge.getInstructions?.();
     return {
       prompt,
       metadata,
@@ -261,6 +268,7 @@ export class LoopForgeSupervisor {
           LOOPFORGE_ADAPTER_CONTROL_ENDPOINT: control.endpoint.address,
           LOOPFORGE_ADAPTER_CONTROL_TOKEN: control.endpoint.token,
         },
+        ...(instructions === undefined ? {} : { instructions }),
       },
       ...(this.mcpConfigPath === undefined ? {} : { mcpConfigPath: this.mcpConfigPath }),
       ...(this.env === undefined ? {} : { env: this.env }),
@@ -270,10 +278,12 @@ export class LoopForgeSupervisor {
   private async applyAgentDecision(current: InvocationHandle, decision: BridgeCallResult): Promise<AgentToolResult> {
     switch (decision.kind) {
       case "forward":
-      case "same_invocation":
-      case "same_round_retry":
       case "error":
       case "invalid":
+        return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
+      case "same_invocation":
+      case "same_round_retry":
+        this.host.updatePrompt?.(current, decision.classification.prompt);
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       case "terminal":
         await this.host.stopInvocation(current, "terminal");
@@ -287,6 +297,7 @@ export class LoopForgeSupervisor {
       case "fresh_invocation": {
         if (this.host.replaceInvocation && this.activeControl && this.activeControlEndpoint) {
           try {
+            this.host.updatePrompt?.(current, decision.classification.prompt);
             const replacement = await this.host.replaceInvocation(current, this.inputFor(
               decision.classification.prompt, decision.classification.metadata,
               { server: this.activeControl, endpoint: this.activeControlEndpoint },

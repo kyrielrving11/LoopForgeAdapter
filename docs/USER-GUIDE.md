@@ -206,11 +206,14 @@ not reproduce ancestor/nested skill discovery, arbitrary plugin locations or
 custom agents. Original skill frontmatter and supporting files remain
 available; explicit skill behavior is not sanitized.
 
-Only operational environment, model, permission, sandbox and credential-helper
-settings are imported. Source settings hooks, auto-memory and output styles
-are excluded. Background tasks, cron and workflows are disabled. Foreground
-tools and subagents must finish before submission; child Agents cannot call
-LoopForge governance tools.
+Operational environment, model, permission, sandbox and credential-helper
+settings are imported. Source settings hooks, auto-memory and output styles are
+excluded. Same-invocation continuations keep their native conversation
+history. Claude's native background tasks, workflows and subagents remain
+available. Tracked work must finish before LoopForge submission or session
+handoff; child Agents cannot call LoopForge governance tools. `CronCreate`
+remains unavailable because the adapter cannot observe when scheduled work is
+retired.
 
 Clean context is a new conversation, not an empty workspace or OS sandbox.
 Static `CLAUDE.md`, skills and files can remain available. Deliberate reads of

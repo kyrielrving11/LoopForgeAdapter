@@ -63,10 +63,15 @@ sandbox paths are rebased. Environment settings go to the child environment,
 not the generated settings file. Supplied driver environment overrides them.
 
 User/project settings hooks, output styles and original plugin runtime code
-are not imported. Auto-memory, background tasks/subagents, Agent View, cron,
-workflows, experimental agent teams, asynchronous MCP task handoff and
-Windows shell handoff are disabled. `Monitor` and `CronCreate` are disallowed.
-Foreground subagents remain available under the execution boundary.
+are not imported. Auto-memory stays disabled to preserve fresh invocation
+boundaries. Background tasks/subagents, Agent View, workflows, experimental
+agent teams, asynchronous MCP task handoff and Windows shell handoff remain
+under Claude's native configuration. The adapter observes
+their lifecycle signals and blocks LoopForge submission or session handoff
+while tracked work remains active. `Monitor` remains available. `CronCreate`
+is denied because scheduled work can outlive the host lifecycle without an
+observable retirement signal. Child Agents cannot call LoopForge governance
+tools.
 
 The original settings and skill files are never rewritten. The launch
 snapshot can still contain operational helper commands and an explicit MCP

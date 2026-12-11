@@ -28,7 +28,7 @@ export class ClaudeExecutionBoundary {
     if (this.submitting) return deny("LoopForge submission is in progress; no new work may start");
     if (!event.tool_use_id || !event.tool_name) return deny("Missing Claude execution identity");
     const governance = event.tool_name.startsWith(`mcp__${this.bridgeName}__`);
-    if (event.background || ["Monitor", "CronCreate"].includes(event.tool_name)) return deny("Background execution cannot cross a LoopForge boundary; use foreground work");
+    if (event.tool_name === "CronCreate") return deny("Recurring tasks cannot be contained across LoopForge invocation boundaries");
     if (governance && event.agent_id) return deny("Only the main Agent may call LoopForge tools");
     if (this.tools.has(event.tool_use_id)) {
       // A later denial/completion cannot safely be attributed to either use.
@@ -93,6 +93,8 @@ export class ClaudeExecutionBoundary {
   }
 
   canReplace(): boolean {
-    return !this.uncontained && !this.backgroundTasks.size && !this.agents.size && this.tools.size <= 1 && [...this.tools.values()].every((tool) => tool.name === `mcp__${this.bridgeName}__loopforge_next`);
+    const activeTools = [...this.tools.values()];
+    return !this.uncontained && !this.backgroundTasks.size && !this.agents.size && activeTools.length <= 1 &&
+      activeTools.every((tool) => tool.name.startsWith(`mcp__${this.bridgeName}__`));
   }
 }

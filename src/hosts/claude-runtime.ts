@@ -103,6 +103,12 @@ export class ClaudeRuntime {
   owns(handle: InvocationHandle): boolean { return this.handles.has(handle); }
   isCurrent(handle: InvocationHandle): boolean { return handle === this.active; }
 
+  updatePrompt(handle: InvocationHandle, prompt: string): void {
+    if (!this.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
+    if (!prompt.trim()) throw new Error("Held LoopForge prompt must not be empty");
+    this.activePrompt = prompt;
+  }
+
   hasCurrentCapabilities(): boolean {
     try { return captureFixedCapabilities(this.options.capabilityFiles)?.fingerprint === this.fixedCapabilities?.fingerprint; }
     catch { return false; }
@@ -147,7 +153,7 @@ export class ClaudeRuntime {
       const delivered = this.expectPrompt(input.prompt);
       const args = [
         ...(input.resumeSessionId ? ["--resume", input.resumeSessionId] : ["--session-id", randomUUID()]),
-        "--settings", settings, "--setting-sources", "", "--strict-mcp-config", "--disallowedTools=Monitor,CronCreate",
+        "--settings", settings, "--setting-sources", "", "--strict-mcp-config",
       ];
       if (this.fixedCapabilities) {
         const backgroundPath = path.join(this.directory, "fixed-capabilities.md");
