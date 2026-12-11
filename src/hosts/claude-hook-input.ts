@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
 import type { ClaudeHookInput } from "./claude-lifecycle.js";
+import { claudeSubmittedPromptHash } from "./claude-lifecycle.js";
 
 export interface ClaudeRawHookInput extends ClaudeHookInput {
+  transcript_path?: unknown;
   prompt?: unknown;
   tool_input?: Record<string, unknown>;
   tool_response?: Record<string, unknown>;
@@ -57,7 +58,7 @@ export function normalizeClaudeHookInput(raw: ClaudeRawHookInput): ClaudeHookInp
     ...(raw.tool_use_id === undefined ? {} : { tool_use_id: raw.tool_use_id }),
     ...(raw.agent_id === undefined ? {} : { agent_id: raw.agent_id }),
     ...(raw.hook_event_name === "UserPromptSubmit" && typeof raw.prompt === "string"
-      ? { promptHash: createHash("sha256").update(raw.prompt, "utf8").digest("hex") } : {}),
+      ? { promptHash: claudeSubmittedPromptHash(raw.prompt) } : {}),
     background,
     ...(taskId === undefined ? {} : { backgroundTaskId: taskId }),
     ...(backgroundTaskState === undefined ? {} : { backgroundTaskState }),

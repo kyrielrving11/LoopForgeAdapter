@@ -19,6 +19,8 @@ export interface ClaudeHookInput {
   background?: boolean;
   /** Host task identity for tracking asynchronous execution ownership. */
   backgroundTaskId?: string;
+  /** Exact host-confirmed permission denials for pending Bash calls. */
+  deniedBashIds?: string[];
   /** Host task lifecycle state; only control metadata, never task output. */
   backgroundTaskState?: string;
 }
@@ -28,6 +30,12 @@ export interface ClaudeHookEndpoint { address: string; token: string }
 /** Transport equality only: no trimming, newline conversion or semantic interpretation. */
 export function claudePromptHash(prompt: string): string {
   return createHash("sha256").update(prompt, "utf8").digest("hex");
+}
+
+/** Hash Claude's exact prompt body when it arrives in its complete paste envelope. */
+export function claudeSubmittedPromptHash(prompt: string): string {
+  const envelope = /^\n\n<pasted_content id="([a-zA-Z0-9_-]+)">\n([\s\S]*)<\/pasted_content id="\1">\n(?![\s\S])/.exec(prompt);
+  return claudePromptHash(envelope ? envelope[2]! : prompt);
 }
 
 /** Ephemeral host lifecycle signals only; no transcript or round facts. */

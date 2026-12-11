@@ -84,3 +84,13 @@ test("a tracked background task stops blocking after an explicit completion even
   const token = admission(boundary.preTool(event("PreToolUse", "submit", submit)));
   boundary.begin("loopforge_next", token)();
 });
+
+test("a host-confirmed dontAsk rejection retires only its exact Bash owner", () => {
+  const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+  boundary.preTool(event("PreToolUse", "denied", "Bash"));
+  boundary.preTool(event("PreToolUse", "live", "Read"));
+  boundary.observe(event("ConfirmedBashDenials", "", "", { deniedBashIds: ["denied", "live"] }));
+  assert.equal(boundary.canReplace(), false);
+  boundary.observe(event("PostToolUse", "live", "Read"));
+  assert.equal(boundary.canReplace(), true);
+});

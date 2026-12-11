@@ -87,6 +87,7 @@ export class ClaudeRuntime {
   private expected: ExpectedSession | undefined;
   private delivery: ExpectedPromptDelivery | undefined;
   private workspace = "";
+  private activePrompt: string | undefined;
   private directory: string | undefined;
   private exited = false;
   private exitResolve!: () => void;
@@ -123,6 +124,7 @@ export class ClaudeRuntime {
       throw new Error("Claude resume session ID must not be empty");
     }
     this.workspace = path.resolve(input.workspace);
+    this.activePrompt = input.prompt;
     this.resumeSessionId = input.resumeSessionId;
     try {
       this.fixedCapabilities = captureFixedCapabilities(this.options.capabilityFiles);
@@ -197,6 +199,7 @@ export class ClaudeRuntime {
     await new Promise((resolve) => setTimeout(resolve, 100));
     this.terminal!.write("\r");
     await delivered;
+    this.activePrompt = input.prompt;
     next.push({ type: "diagnostic", message: `Reused Claude process ${next.pid}; confirmed a new session ${next.sessionId} and exact prompt delivery.` });
     return next;
   }
@@ -230,6 +233,7 @@ export class ClaudeRuntime {
     }
     this.active?.finish(0, reason);
     this.active = undefined;
+    this.activePrompt = undefined;
     terminal?.destroy?.();
     terminal?.dispose?.();
     await this.lifecycle.close();
@@ -287,7 +291,13 @@ export class ClaudeRuntime {
       return {};
     }
     if (event.hook_event_name === "SessionStart") {
-      if (!expected && !this.delivery && correctWorkspace && event.source === "compact" && event.session_id === this.active?.sessionId) return {};
+      if (!expected && !this.delivery && correctWorkspace && event.source === "compact" && event.session_id === this.active?.sessionId) {
+        if (!this.activePrompt) return {};
+        return { hookSpecificOutput: {
+          hookEventName: "SessionStart",
+          additionalContext: `LoopForge compact recovery. The following is the exact current held prompt. Resume work from it and use its current submission contract.\n\n${this.activePrompt}`,
+        } };
+      }
       const valid = correctWorkspace && expected && event.source === expected.source &&
         (expected.source === "startup" ||
           (expected.source === "resume" && event.session_id === this.resumeSessionId) ||
@@ -327,7 +337,13 @@ export class ClaudeRuntime {
         this.active?.push({ type: "turn_ended", reason: event.hook_event_name === "Stop" ? "response_completed" : "api_error" });
         return {};
       }
-      if (event.hook_event_name === "PreToolUse") return this.execution!.preTool(event);
+      if (event.hook_event_name === "PreToolUse") {
+        const output = this.execution!.preTool(event);
+        if (output.adapterAdmission && event.tool_name === `mcp__${this.options.bridgeServerName}__loopforge_next`) {
+          output.pendingBashIds = this.execution!.pendingBashIds();
+        }
+        return output;
+      }
       this.execution!.observe(event);
       return {};
     }

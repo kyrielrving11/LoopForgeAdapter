@@ -19,6 +19,10 @@ export class ClaudeExecutionBoundary {
   private uncontained = false;
   constructor(private readonly bridgeName: string) {}
 
+  pendingBashIds(): string[] {
+    return [...this.tools].filter(([, tool]) => tool.name === "Bash").map(([id]) => id);
+  }
+
   preTool(event: ClaudeHookInput): Record<string, unknown> {
     const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
     if (this.submitting) return deny("LoopForge submission is in progress; no new work may start");
@@ -39,7 +43,11 @@ export class ClaudeExecutionBoundary {
   }
 
   observe(event: ClaudeHookInput): void {
-    if (event.hook_event_name === "SubagentStart") {
+    if (event.hook_event_name === "ConfirmedBashDenials") {
+      for (const id of event.deniedBashIds ?? []) {
+        if (this.tools.get(id)?.name === "Bash") this.tools.delete(id);
+      }
+    } else if (event.hook_event_name === "SubagentStart") {
       if (event.agent_id) this.agents.add(event.agent_id);
       else this.uncontained = true;
     } else if (event.hook_event_name === "SubagentStop") {

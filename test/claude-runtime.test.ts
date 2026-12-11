@@ -63,6 +63,8 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
   let starts = 0;
   let oldGate: Record<string, unknown> | undefined;
   let nextMetadata: Record<string, unknown> | undefined;
+  let firstCompact: Record<string, unknown> | undefined;
+  let nextCompact: Record<string, unknown> | undefined;
   const event = (hook_event_name: string, session_id: string, rest: Partial<ClaudeHookInput> = {}) => callClaudeLifecycleHook(endpoint, { hook_event_name, session_id, cwd: workspace, ...rest });
   const pty = new HookPty((data) => {
     if (data.startsWith("\x1b[200~")) {
@@ -96,7 +98,9 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
   });
   try {
     const first = await driver.startInvocation({ prompt: "first exact prompt", metadata: { contextMode: "fresh_invocation", contextReason: "test", submissionHandle: "old-handle" }, workspace });
+    firstCompact = await event("SessionStart", "session-old", { source: "compact" });
     const second = await driver.replaceInvocation(first, { prompt: "second exact prompt\nwith newline", metadata: { contextMode: "fresh_invocation", contextReason: "next_round", submissionHandle: "new-handle" }, workspace });
+    nextCompact = await event("SessionStart", "session-new", { source: "compact" });
     assert.equal(starts, 1);
     assert.equal(first.pid, second.pid);
     assert.notEqual(first.sessionId, second.sessionId);
@@ -109,6 +113,12 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
     assert.ok(!context.includes("submissionHandle"));
     assert.ok(!context.includes("new-handle"));
     assert.ok(!context.includes("old-handle"));
+    const compactContext = (response: Record<string, unknown> | undefined) =>
+      (((response?.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "");
+    assert.ok(compactContext(firstCompact).includes("first exact prompt"));
+    assert.ok(compactContext(nextCompact).includes("second exact prompt\nwith newline"));
+    assert.ok(!compactContext(nextCompact).includes("first exact prompt"));
+    assert.ok(!compactContext(nextCompact).includes("new-handle"));
     assert.ok(pty.writes.includes("\x1b[200~second exact prompt\nwith newline\x1b[201~"));
     assert.throws(() => first.write("old input"), /ended/);
     assert.deepEqual(await event("PreToolUse", "session-new", { tool_name: "Read", tool_use_id: "read-1" }), {});
@@ -121,6 +131,38 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
     await driver.stopInvocation(second, "terminal");
     assert.throws(() => readFileSync(settings, "utf8"));
   } finally { rmSync(workspace, { recursive: true, force: true }); }
+});
+
+test("compact SessionStart restores the exact current LoopForge prompt without exposing transport metadata", async () => {
+  const workspace = mkdtempSync(path.join(os.tmpdir(), "loopforge-compact-recovery-"));
+  let endpoint!: ClaudeHookEndpoint;
+  const event = (hook_event_name: string, session_id: string, rest: Partial<ClaudeHookInput> = {}) =>
+    callClaudeLifecycleHook(endpoint, { hook_event_name, session_id, cwd: workspace, ...rest });
+  const pty = new HookPty(() => {});
+  const driver = new ClaudeCodeDriver({
+    executable: "claude.exe", platform: "win32", lifecycleTimeoutMs: 2000,
+    ptyFactory: (_file, args, options) => {
+      endpoint = { address: options.env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: options.env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
+      setImmediate(() => { void (async () => {
+        await event("SessionStart", "native", { source: "startup" });
+        await event("UserPromptSubmit", "native", { promptHash: claudePromptHash(args.at(-1)!) });
+      })(); });
+      return pty;
+    }, stopProcessTree: async () => pty.kill(),
+  });
+  let invocation: Awaited<ReturnType<typeof driver.startInvocation>> | undefined;
+  try {
+    const prompt = "held LoopForge prompt\nLoop Memory: durable note";
+    invocation = await driver.startInvocation({ prompt, metadata: { contextMode: "same_invocation", contextReason: "agent_continuation", loopId: "private-loop-id", submissionHandle: "current-handle" }, workspace });
+    const compact = await event("SessionStart", "native", { source: "compact" });
+    const context = ((compact.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "";
+    assert.ok(context.includes(prompt));
+    assert.match(context, /exact current held prompt/);
+    assert.ok(!context.includes("private-loop-id"));
+  } finally {
+    if (invocation) await driver.stopInvocation(invocation, "terminal").catch(() => undefined);
+    rmSync(workspace, { recursive: true, force: true });
+  }
 });
 
 for (const change of ["unchanged", "edited", "deleted"] as const) test(`fixed background ${change}: reuse only current sources and retire stale snapshots before replacement`, async () => {

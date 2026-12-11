@@ -1,5 +1,6 @@
 import { callClaudeLifecycleHook } from "./claude-lifecycle.js";
 import { normalizeClaudeHookInput, type ClaudeRawHookInput } from "./claude-hook-input.js";
+import { confirmedBashDenials } from "./claude-denials.js";
 import { HOST_ADMISSION_FIELD } from "../host/contracts.js";
 
 async function run(): Promise<void> {
@@ -16,6 +17,14 @@ async function run(): Promise<void> {
   // prompts, or any other content in Claude's hook envelope.
   const input = normalizeClaudeHookInput(raw);
   const output = await callClaudeLifecycleHook({ address, token }, input);
+  const pending = output.pendingBashIds;
+  delete output.pendingBashIds;
+  if (Array.isArray(pending) && pending.length) {
+    const deniedBashIds = await confirmedBashDenials(raw, pending);
+    if (deniedBashIds.length) await callClaudeLifecycleHook({ address, token }, {
+      ...input, hook_event_name: "ConfirmedBashDenials", deniedBashIds,
+    });
+  }
   const admission = output.adapterAdmission;
   delete output.adapterAdmission;
   if (typeof admission === "string") output.hookSpecificOutput = {
