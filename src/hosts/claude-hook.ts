@@ -8,6 +8,7 @@ async function run(): Promise<void> {
   const token = process.env.LOOPFORGE_CLAUDE_HOOK_TOKEN;
   if (!address || !token) throw new Error("Claude lifecycle endpoint is not configured");
   let body = "";
+  process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) {
     body += String(chunk);
     if (body.length > 1024 * 1024) throw new Error("Claude hook input is too large");

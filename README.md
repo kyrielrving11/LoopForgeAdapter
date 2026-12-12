@@ -49,7 +49,10 @@ Choose reuse with `--claude-runtime reuse`. A failed clear falls back to a
 confirmed host restart. `same_invocation` (L1) and `same_round_retry` (L0)
 return through the MCP tool result to the same Claude session. Only
 `fresh_invocation` (L2) creates a clean model session; LoopForge determines
-that boundary from the submitted `next_context` and loop state.
+that boundary from the submitted `next_context` and loop state. A full Dream
+or `next` redelivery of the same held prompt can still say L2: it updates
+the current session rather than starting another one. A rejection that
+escalates to a fresh attempt still replaces the session.
 
 Startup and replacement also wait for Claude's `UserPromptSubmit` hook to
 confirm the exact prompt digest. Tools stay closed until confirmation; a

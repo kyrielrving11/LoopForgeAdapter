@@ -109,6 +109,7 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
     const context = ((nextMetadata?.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "";
     assert.match(context, /"authority":"current_prompt_and_live_mcp_schema"/);
     assert.match(context, /"workspace":"continues_across_invocations"/);
+    assert.match(context, /loopforge_status tool \(view="handle"/);
     assert.ok(!context.includes("contextReason"));
     assert.ok(!context.includes("submissionHandle"));
     assert.ok(!context.includes("new-handle"));
@@ -260,7 +261,7 @@ test("missing clear acknowledgement kills the old process before delivering a re
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
-for (const failure of ["missing", "mismatch"]) test(`a ${failure} replacement prompt receipt drains no tools and restarts only after confirmed exit`, async () => {
+for (const failure of ["missing", "mismatch", "extra newline"]) test(`a ${failure} replacement prompt receipt drains no tools and restarts only after confirmed exit`, async () => {
   const workspace = mkdtempSync(path.join(os.tmpdir(), "loopforge-delivery-fallback-"));
   const processes: HookPty[] = [];
   const order: string[] = [];
@@ -282,7 +283,9 @@ for (const failure of ["missing", "mismatch"]) test(`a ${failure} replacement pr
         if (data.startsWith("\x1b[200~")) void (async () => {
           staleReceipt = await event("UserPromptSubmit", "session-0", { promptHash: claudePromptHash("replacement") });
           blockedTool = await event("PreToolUse", "session-cleared", { tool_name: "mcp__loopforge-adapter__loopforge_next", tool_use_id: "must-not-run" });
-          if (failure === "mismatch") inputFailure = await event("UserPromptSubmit", "session-cleared", { promptHash: claudePromptHash("replacement ") });
+          if (failure !== "missing") inputFailure = await event("UserPromptSubmit", "session-cleared", {
+            promptHash: claudePromptHash(failure === "extra newline" ? "replacement\n" : "replacement "),
+          });
         })();
       });
       processes.push(pty);
@@ -301,7 +304,7 @@ for (const failure of ["missing", "mismatch"]) test(`a ${failure} replacement pr
     assert.equal(staleReceipt?.decision, "block");
     assert.match(JSON.stringify(blockedTool), /deny/);
     assert.equal(blockedTool?.adapterAdmission, undefined);
-    if (failure === "mismatch") assert.equal(inputFailure?.decision, "block");
+    if (failure !== "missing") assert.equal(inputFailure?.decision, "block");
     assert.equal(next.sessionId, "session-1");
     assert.throws(() => first.write("old input"), /ended/);
     await driver.stopInvocation(next, "terminal");

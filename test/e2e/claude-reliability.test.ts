@@ -45,10 +45,10 @@ for (const status of [200, 400, 401]) test(`real Claude HTTP ${status} ${status 
   try {
     const code = await Promise.race([exited, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Native turn termination was not observed: " + output.slice(-5000))), 30000); })]);
     assert.equal(code, 1, output.slice(-5000));
+    assert.match(output, apiError ? /turn ended \(api_error\)/ : /turn ended \(response_completed\)/);
     const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     assert.deepEqual(calls.map((call) => call.name), ["loopforge_start", "loopforge_pause"]);
     assert.deepEqual(calls.at(-1).args, { sessionId: "test-session" });
-    assert.match(output, apiError ? /turn ended \(api_error\)/ : /turn ended \(response_completed\)/);
     if (!apiError) assert.equal(requests, 1);
   } finally {
     clearTimeout(timer);

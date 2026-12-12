@@ -37,7 +37,8 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
   const server = createServer(async (request, response) => {
     if (!request.url?.split("?")[0]?.endsWith("/messages")) { response.setHeader("content-type", "application/json"); response.end('{"input_tokens":100}'); return; }
     let body = "";
-    for await (const chunk of request) body += String(chunk);
+    request.setEncoding("utf8");
+    for await (const chunk of request) body += chunk;
     const input = JSON.parse(body) as { model: string; messages: unknown[]; system?: string | Array<{ text?: string }>; tools?: Array<{ name: string }> };
     const system = typeof input.system === "string" ? input.system : (input.system ?? []).map((block) => block.text ?? "").join("\n");
     const messages = JSON.stringify(input.messages);
@@ -121,7 +122,8 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
   }
 });
 
-for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "reuses" : "restarts"} its host with isolated adapter hooks and native tools`, { skip: !enabled, timeout: 60000 }, async () => {
+for (const mode of ["reuse", "restart", "paste-without-final-lf"]) test(`real Claude ${mode} with isolated adapter hooks and native tools`, { skip: !enabled, timeout: 60000 }, async () => {
+  const reuseProcess = mode !== "restart";
   const directory = mkdtempSync(path.join(os.tmpdir(), "loopforge-claude-acceptance-"));
   const workspace = path.join(directory, "workspace");
   const config = path.join(directory, "config");
@@ -167,20 +169,24 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   const firstMarker = "FIRST_CONTEXT_PRIVATE_83b19";
   const nextMarker = "NEXT_CONTEXT_PRIVATE_62a87";
   const firstPrompt = `${firstMarker}\n中文启动提示 🧪\n  preserve indentation`;
-  const nextPrompt = `${nextMarker}\n${"  中文多行提示 🧪: exact spacing and punctuation.\n".repeat(256)}end of exact prompt`;
+  const nextPrompt = `${nextMarker}\n${"  中文多行提示 🧪: exact spacing and punctuation.\n".repeat(256)}end of exact prompt${mode === "reuse" ? "\n" : ""}`;
   const retryMarker = "SAME_ROUND_RETRY_c18aa";
-  const requests: Array<{ context: string; toolNames: string[]; toolSchema: string }> = [];
+  const requests: Array<{ context: string; toolNames: string[] }> = [];
+  const waitFile = path.join(workspace, "pending.txt");
+  writeFileSync(waitFile, "Waiting for native child completion.");
+  let childLaunches = 0;
   let probeReject!: (error: Error) => void;
   const probeFailure = new Promise<never>((_, reject) => { probeReject = reject; });
   void probeFailure.catch(() => undefined);
   const server = createServer(async (request, response) => {
     if (!request.url?.split("?")[0]?.endsWith("/messages")) { response.setHeader("content-type", "application/json"); response.end('{"input_tokens":100}'); return; }
     let body = "";
-    for await (const chunk of request) body += String(chunk);
+    request.setEncoding("utf8");
+    for await (const chunk of request) body += chunk;
     const input = JSON.parse(body) as { model: string; messages: unknown[]; system?: unknown; tools?: Array<{ name: string }> };
     const context = JSON.stringify({ messages: input.messages, system: input.system });
     const toolNames = (input.tools ?? []).map((tool) => tool.name);
-    requests.push({ context, toolNames, toolSchema: JSON.stringify(input.tools) });
+    requests.push({ context, toolNames });
     if (requests.length > 18) {
       probeReject(new Error(`Unexpected repeated tool calls; last messages=${JSON.stringify(input.messages).slice(-2000)}`));
       response.statusCode = 400;
@@ -205,10 +211,18 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       send({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } });
       send({ type: "message_stop" }); response.end(); return;
     }
-    const toolName = toolNames.find((name) => needsSkill ? name === "Skill" : needsChild ? name === "Agent" : hasExternal ? name.endsWith("loopforge_next") : name.endsWith("environment"));
-    const toolInput = needsStaticSkill ? { skill: "loopforge-static:boundary-static" } : needsPluginSkill ? { skill: "probe-plugin:boundary-extra" } : needsChild
-      ? { description: "Foreground lifecycle probe", prompt: "FOREGROUND_CHILD_PROBE_624", subagent_type: "general-purpose", run_in_background: false } : {};
-    if (needsChild) assert.ok(requests.at(-1)!.toolSchema.includes('"run_in_background"'), "native background parameter remains available");
+    // An async Agent can return control before its completion notification.
+    // Keep the main turn alive without launching another child or submitting.
+    const waiting = needsChild && childLaunches > 0;
+    const toolName = toolNames.find((name) => needsSkill ? name === "Skill" : waiting ? name === "Read" : needsChild ? name === "Agent" : hasExternal ? name.endsWith("loopforge_next") : name.endsWith("environment"));
+    const agent = input.tools?.find(t => t.name === "Agent") as { input_schema?: { properties?: Record<string, unknown> } } | undefined;
+    const supportsForeground = agent?.input_schema?.properties?.run_in_background !== undefined;
+    const toolInput = needsStaticSkill ? { skill: "loopforge-static:boundary-static" } : needsPluginSkill ? { skill: "probe-plugin:boundary-extra" } : waiting ? { file_path: waitFile } : needsChild
+      ? { description: "Foreground lifecycle probe", prompt: "FOREGROUND_CHILD_PROBE_624", subagent_type: "general-purpose", ...(supportsForeground ? { run_in_background: false } : {}) } : {};
+    if (toolName === "Agent") {
+      childLaunches++;
+      assert.ok(agent?.input_schema?.properties?.prompt, "native Agent must be available");
+    }
     if (!toolName) { response.statusCode = 400; response.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Expected probe tool missing" } })); return; }
     const id = `tool_${requests.length}`;
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -275,17 +289,24 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     });
     assert.ok(first);
     await Promise.race([completed, probeFailure, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Claude probe timed out; requests=${requests.length}, submissions=${submissions}; terminal=${terminal.slice(-2200)}`)), 35000); })]);
-    assert.equal(hostStarts, reuseProcess ? 1 : 2);
+    // 2.1.332 appends LF to a long paste lacking one. Its digest must
+    // fail closed and only a confirmed restart may deliver the original.
+    // A host that preserves the body exactly can keep its process instead.
+    assert.equal(childLaunches, 1);
+    if (mode === "paste-without-final-lf") assert.ok(hostStarts === 1 || hostStarts === 2);
+    else assert.equal(hostStarts, reuseProcess ? 1 : 2);
     assert.ok(!requests.some((request) => request.context.includes("UNWANTED_HOOK_MEMORY_29a") || request.context.includes("UNWANTED_AUTO_MEMORY_72f")));
     assert.ok(requests.some((request) => request.context.includes("STATIC_SKILL_LOADED_81d")), `Skill result missing; ${requests.at(-1)?.context.slice(-2300)}`);
     assert.ok(requests.some((request) => request.context.includes("PLUGIN_SKILL_LOADED_184")), `Plugin skill result missing; ${requests.at(-1)?.context.slice(-1800)}`);
     assert.ok(!existsSync(hookLog));
     assert.equal(submissions, 3);
-    assert.ok(requests.some((request) => request.context.includes("FOREGROUND_CHILD_DONE_624")), "foreground child must finish before the round is accepted");
+    assert.ok(requests.some((request) => request.context.includes("FOREGROUND_CHILD_DONE_624")), "native child must finish before the round is accepted");
     const nextRequests = requests.filter((request) => request.context.includes(nextMarker));
     assert.ok(nextRequests.length > 0);
     for (const request of nextRequests) {
-      assert.ok(request.context.includes(JSON.stringify(nextPrompt).slice(1, -1)), "the complete multiline prompt must reach the API");
+      const escaped = JSON.stringify(nextPrompt).slice(1, -1);
+      assert.ok(request.context.includes(escaped), "the complete multiline prompt must reach the API");
+      assert.ok(!request.context.includes(escaped + "\\n"), "a silently appended LF must not reach the provider");
       assert.ok(!request.context.includes(firstMarker));
       assert.ok(!request.context.includes(retryMarker));
       assert.ok(!request.context.includes("OLD_HANDLE_751"));
@@ -297,9 +318,9 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     }
     assert.ok(requests.some((request) => request.context.includes(firstMarker) && request.context.includes(retryMarker)));
     const mcpEvents = readFileSync(mcpLog, "utf8").trim().split(/\r?\n/);
-    assert.equal(mcpEvents.filter((event) => event.startsWith("start:")).length, reuseProcess ? 1 : 2);
+    assert.equal(mcpEvents.filter((event) => event.startsWith("start:")).length, hostStarts);
     assert.equal(mcpEvents.filter((event) => event.startsWith("call:")).length, 2);
-    console.log(JSON.stringify({ hostStarts, mcpStarts: reuseProcess ? 1 : 2, nativeFreshContextVerified: true, sameRoundRetryVerified: true, requests: requests.length }));
+    console.log(JSON.stringify({ hostStarts, mcpStarts: hostStarts, nativeFreshContextVerified: true, sameRoundRetryVerified: true, requests: requests.length }));
   } finally {
     if (timer) clearTimeout(timer);
     await supervisor.stop("adapter_error");

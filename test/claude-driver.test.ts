@@ -68,6 +68,7 @@ test("restart Claude confirms native startup, preserves exact prompt, isolates c
     assert.match(startupContext, /"authority":"current_prompt_and_live_mcp_schema"/);
     assert.match(startupContext, /"priorConversation":"not_available"/);
     assert.match(startupContext, /"workspace":"continues_across_invocations"/);
+    assert.match(startupContext, /loopforge_status tool \(view="handle"/);
     assert.ok(!startupContext.includes("private-handle"));
     assert.equal(spawned[2].env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
     assert.equal(spawned[2].env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, undefined);

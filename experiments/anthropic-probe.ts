@@ -58,10 +58,12 @@ export async function startAnthropicProbe(options: {
     const measurement: ProbeMeasurement = { status: 0, elapsedMs: 0, firstContentMs: null, usage: null, complete: false, stopReason: null, toolNames: [] };
     try {
       if (++count > options.maximumRequests) throw new Error("Probe request limit reached");
-      let body = "";
+      let body = "", size = 0;
+      request.setEncoding("utf8");
       for await (const chunk of request) {
-        body += String(chunk);
-        if (Buffer.byteLength(body) > 2 * 1024 * 1024) throw new Error("Probe body limit reached");
+        body += chunk;
+        size += Buffer.byteLength(chunk);
+        if (size > 2 * 1024 * 1024) throw new Error("Probe body limit reached");
       }
       const input = JSON.parse(body) as ProbeRequest;
       if (typeof input.max_tokens !== "number") {
@@ -101,12 +103,17 @@ export async function startAnthropicProbe(options: {
       const parse = (frame: string) => {
         const data = frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
         if (!data) return;
-        let event: { type?: string; usage?: ProbeUsage; delta?: { stop_reason?: string }; content_block?: { type?: string; name?: string } };
+        let event: { type?: string; message?: { usage?: ProbeUsage }; usage?: ProbeUsage; delta?: { stop_reason?: string }; content_block?: { type?: string; name?: string } };
         try { event = JSON.parse(data); } catch { return; }
         if (event.type === "content_block_delta") measurement.firstContentMs ??= Math.round(performance.now() - started);
         if (event.type === "content_block_start" && event.content_block?.type === "tool_use" && event.content_block.name) measurement.toolNames.push(event.content_block.name);
+        // Cumulative counters may arrive in separate frames. A later value
+        // replaces the same field; a missing field does not erase an earlier one.
+        const usage = event.type === "message_start" ? event.message?.usage
+          : event.type === "message_delta" ? event.usage : undefined;
+        if (usage) measurement.usage = { ...measurement.usage,
+          ...Object.fromEntries(Object.entries(usage).filter(([, value]) => typeof value === "number")) };
         if (event.type === "message_delta") {
-          if (event.usage) measurement.usage = Object.fromEntries(Object.entries(event.usage).filter((entry) => typeof entry[1] === "number"));
           measurement.stopReason = event.delta?.stop_reason ?? measurement.stopReason;
         }
         if (event.type === "message_stop") measurement.complete = true;
@@ -117,8 +124,8 @@ export async function startAnthropicProbe(options: {
         for (const frame of frames) parse(frame);
       }
       carry += decoder.decode(); if (carry.trim()) parse(carry);
-      measurement.elapsedMs = Math.round(performance.now() - started); options.measured(measurement); response.end();
       if (!measurement.complete) throw new Error("Provider incomplete stream");
+      measurement.elapsedMs = Math.round(performance.now() - started); options.measured(measurement); response.end();
     } catch (error) {
       measurement.elapsedMs = Math.round(performance.now() - started);
       options.onFailure?.(measurement);

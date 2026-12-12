@@ -87,3 +87,17 @@ test("bridge rejects Agent calls to supervisor-owned lifecycle tools", async () 
   const bridge = new LoopForgeMcpBridge(new FakeClient({ content: [] }));
   await assert.rejects(() => bridge.callAgentTool("loopforge_start", {}), /Supervisor-owned/);
 });
+
+test("bridge never infers a held refresh across sessions, rounds or missing handles", async () => {
+  const submissionHandle = { sessionId: "s", roundId: "r", transactionId: "t" };
+  for (const current of [undefined, {}, { ...submissionHandle, extra: "unknown" }, { ...submissionHandle, transactionId: "" },
+    { ...submissionHandle, sessionId: "other" }, { ...submissionHandle, roundId: "next" }]) {
+    const bridge = new LoopForgeMcpBridge(new FakeClient({ content: [
+      { type: "text", text: "fresh" },
+      { type: "text", text: JSON.stringify({ ok: true, contextMode: "fresh_invocation",
+        contextReason: "agent_requested", submissionHandle: current }) },
+    ] }));
+    const decision = await bridge.callAgentTool("loopforge_next", { submissionHandle });
+    assert.equal(decision.kind, "fresh_invocation");
+  }
+});

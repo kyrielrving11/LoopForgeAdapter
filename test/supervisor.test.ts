@@ -440,3 +440,47 @@ test("Supervisor forwards no LoopForge call while execution is busy and rejects 
     assert.equal(host.starts.length, 1);
   } finally { await supervisor.stop(); }
 }));
+
+test("Supervisor refreshes held L2 prompts without consuming a second fresh boundary", async () => tempWorkspace(async (workspace) => {
+  const host = new FakeHost();
+  const submissionHandle = { sessionId: "s", roundId: "r", transactionId: "t" };
+  const held = (text: string, extra = {}) => ({ content: [
+    { type: "text", text },
+    { type: "text", text: JSON.stringify({
+      ok: true, contextMode: "fresh_invocation", contextReason: "first_round", level: "l2",
+      submissionHandle: { ...submissionHandle, transactionId: text }, ...extra,
+    }) },
+  ] });
+  const updates = [held("dream"), held("dream"), held("instruction")];
+  const loopforge = new FakeLoopForge([held("t"), ...updates, held("retry", {
+    contextReason: "rejection_escalation", submission_receipt: { disposition: "rejected" },
+  })]);
+  const audit: Array<Record<string, unknown>> = [];
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace, onAudit: event => audit.push(event) });
+  try {
+    const first = await supervisor.start({ task: "do work" });
+    assert.ok(first);
+    for (const [i, name] of ["loopforge_dream", "loopforge_next", "loopforge_next"].entries()) {
+      const route = await supervisor.handleAgentToolCall(name, {
+        submissionHandle: i === 2 ? { ...submissionHandle, transactionId: "dream" } : submissionHandle,
+        ...(i === 2 ? { currentUserInstruction: "updated" } : {}),
+      });
+      assert.equal(route.kind, "deliver");
+      if (route.kind === "deliver") assert.equal(route.result, updates[i]);
+      assert.equal(host.promptUpdates.at(-1)?.invocation, first);
+      assert.equal(host.promptUpdates.at(-1)?.prompt, updates[i]?.content[0]?.text);
+    }
+    assert.equal(host.starts.length, 1);
+    assert.equal(host.stops.length, 0);
+    const refresh = audit.filter(event => event.type === "next_result");
+    assert.equal(refresh.length, 2);
+    for (const event of refresh) {
+      assert.equal(event.contextMode, "fresh_invocation");
+      assert.equal(event.sessionChanged, false);
+      assert.equal(event.route, "deliver");
+    }
+    const route = await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle });
+    assert.equal(route.kind, "handoff");
+    assert.equal(host.starts.length, 2);
+  } finally { await supervisor.stop(); }
+}));

@@ -143,12 +143,6 @@ export class LoopForgeSupervisor {
       const release = this.host.beginToolCall?.(current, name, admission);
       try {
         const decision = await this.bridge.callAgentTool(name, args);
-        if (decision.kind === "forward") {
-          const promptResult = classifyLoopForgePromptResult(decision.result);
-          if (promptResult.kind === "prompt") {
-            this.host.updatePrompt?.(current, promptResult.prompt);
-          }
-        }
         const result = await this.applyAgentDecision(current, decision);
         if (name === "loopforge_next") this.auditNextResult(current, args, decision, result);
         return result;
@@ -278,6 +272,8 @@ export class LoopForgeSupervisor {
   private async applyAgentDecision(current: InvocationHandle, decision: BridgeCallResult): Promise<AgentToolResult> {
     switch (decision.kind) {
       case "forward":
+        if (decision.classification) this.host.updatePrompt?.(current, decision.classification.prompt);
+        return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       case "error":
       case "invalid":
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };

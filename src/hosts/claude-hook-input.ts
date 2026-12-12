@@ -43,6 +43,11 @@ export function normalizeClaudeHookInput(raw: ClaudeRawHookInput): ClaudeHookInp
     response?.isAsync === true || response?.status === "async_launched" ||
     response?.status === "remote_launched" || typeof response?.backgroundTaskId === "string" ||
     typeof response?.task_id === "string" || typeof response?.taskId === "string";
+  // Some native Agent schemas always launch asynchronously. The child ID
+  // is correlated only with SubagentStop, never a generic task completion.
+  const launchedAgentId = raw.hook_event_name === "PostToolUse" && raw.tool_name === "Agent" &&
+    raw.tool_input?.isolation !== "remote" && response?.status === "async_launched" && !taskId
+    ? stringValue(response.agentId) : undefined;
   const reportedState = taskState(raw.backgroundTaskState) ?? taskState(response?.status) ?? taskState(response?.state);
   const backgroundTaskState = raw.tool_name === "TaskStop" && raw.hook_event_name === "PostToolUse"
     ? "stopped"
@@ -60,6 +65,7 @@ export function normalizeClaudeHookInput(raw: ClaudeRawHookInput): ClaudeHookInp
     ...(raw.hook_event_name === "UserPromptSubmit" && typeof raw.prompt === "string"
       ? { promptHash: claudeSubmittedPromptHash(raw.prompt) } : {}),
     background,
+    ...(launchedAgentId === undefined ? {} : { launchedAgentId }),
     ...(taskId === undefined ? {} : { backgroundTaskId: taskId }),
     ...(backgroundTaskState === undefined ? {} : { backgroundTaskState }),
   };

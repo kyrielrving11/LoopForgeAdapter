@@ -318,9 +318,13 @@ export class ClaudeRuntime {
       invocation.push({ type: "started", pid: invocation.pid, sessionId: invocation.sessionId,
         ...(expected.source === "resume" ? { resumed: true } : {}) });
       expected.resolve(invocation);
+      // Only the transport path, never a live handle, ID, or round guidance.
+      const deliveryNote = expected.source === "resume" ? "" :
+        "Initial delivery contains prompt text only, not a submission handle. " +
+        'The live loopforge_status tool (view="handle", loopId from the prompt) supplies it; never guess it. ';
       return { hookSpecificOutput: {
         hookEventName: "SessionStart",
-        additionalContext: `LoopForge host context (transport boundary only; current prompt and live MCP schema are authoritative): ${renderClaudeHostContext(expected.metadata, expected.source === "resume")}`,
+        additionalContext: `${deliveryNote}LoopForge host context (transport boundary only; current prompt and live MCP schema are authoritative): ${renderClaudeHostContext(expected.metadata, expected.source === "resume")}`,
       } };
     }
     // Tool cwd may change during a session. Session identity, not tool cwd,

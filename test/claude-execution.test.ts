@@ -107,3 +107,23 @@ test("a host-confirmed dontAsk rejection retires only its exact Bash owner", () 
   boundary.observe(event("PostToolUse", "live", "Read"));
   assert.equal(boundary.canReplace(), true);
 });
+
+for (const startFirst of [true, false]) test(`async Agent requires its own stop even when start arrives ${startFirst ? "before" : "after"} launch`, () => {
+  const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+  boundary.preTool(event("PreToolUse", "launch", "Agent"));
+  const start = event("SubagentStart", "", "Agent", { agent_id: "child" });
+  if (startFirst) boundary.observe(start);
+  boundary.observe(event("PostToolUse", "launch", "Agent", {
+    background: true, backgroundTaskState: "async_launched", launchedAgentId: "child",
+  }));
+  assert.equal(boundary.canReplace(), false);
+  if (!startFirst) boundary.observe(start);
+  boundary.observe(event("SubagentStop", "", "Agent", { agent_id: "other" }));
+  boundary.observe(event("TaskCompleted", "", "Task", { backgroundTaskId: "child" }));
+  const token = admission(boundary.preTool(event("PreToolUse", "submit", submit)));
+  assert.throws(() => boundary.begin("loopforge_next", token), /must finish/);
+  assert.equal(boundary.canReplace(), false);
+  boundary.observe(event("SubagentStop", "", "Agent", { agent_id: "child" }));
+  boundary.begin("loopforge_next", token)();
+  assert.equal(boundary.canReplace(), true);
+});

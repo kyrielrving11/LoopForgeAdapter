@@ -19,6 +19,8 @@ export interface ClaudeHookInput {
   background?: boolean;
   /** Host task identity for tracking asynchronous execution ownership. */
   backgroundTaskId?: string;
+  /** Local Agent launch identity, distinct from the caller and task IDs. */
+  launchedAgentId?: string;
   /** Exact host-confirmed permission denials for pending Bash calls. */
   deniedBashIds?: string[];
   /** Host task lifecycle state; only control metadata, never task output. */

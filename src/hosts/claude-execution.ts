@@ -53,7 +53,12 @@ export class ClaudeExecutionBoundary {
     } else if (event.hook_event_name === "SubagentStop") {
       if (event.agent_id) this.agents.delete(event.agent_id);
     } else if (["PostToolUse", "PostToolUseFailure", "PermissionDenied", ...TERMINAL_BACKGROUND_EVENTS].includes(event.hook_event_name)) {
-      this.observeBackgroundTask(event);
+      if (event.launchedAgentId && event.tool_name === "Agent" && event.hook_event_name === "PostToolUse" &&
+          !event.backgroundTaskId && event.backgroundTaskState === "async_launched") {
+        // PostToolUse can precede SubagentStart. Account for the child now;
+        // the same ID starting later is idempotent. Missing stops stay blocked.
+        this.agents.add(event.launchedAgentId);
+      } else this.observeBackgroundTask(event);
       const execution = event.tool_use_id ? this.tools.get(event.tool_use_id) : undefined;
       if (execution?.admission) this.admissions.delete(execution.admission);
       if (event.tool_use_id) this.tools.delete(event.tool_use_id);

@@ -64,3 +64,18 @@ test("TaskCompleted hook normalization carries its task identity", () => {
     backgroundTaskId: "task-1",
   });
 });
+
+test("only an identified local async Agent launch can be retired by its matching SubagentStop", () => {
+  const launch = { hook_event_name: "PostToolUse", session_id: "native", cwd: "/workspace", tool_name: "Agent",
+    tool_response: { agentId: "child", status: "async_launched", isAsync: true, prompt: "not forwarded" } };
+  const normalized = normalizeClaudeHookInput(launch);
+  assert.equal(normalized.launchedAgentId, "child");
+  assert.equal(normalized.agent_id, undefined);
+  assert.ok(!JSON.stringify(normalized).includes("not forwarded"));
+  for (const extra of [{ tool_name: "Bash" }, { tool_input: { isolation: "remote" } }, { task_id: "task" },
+    { tool_response: { ...launch.tool_response, agentId: "" } }]) {
+    const event = normalizeClaudeHookInput({ ...launch, ...extra });
+    assert.equal(event.launchedAgentId, undefined);
+    assert.equal(event.background, true);
+  }
+});

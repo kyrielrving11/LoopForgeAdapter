@@ -36,7 +36,9 @@ disconnect or reset its internal state.
 
 The `SessionStart` hook returns a fixed-shape host-boundary note. It marks
 prior conversation unavailable for a clean session and available when resuming
-the exact existing Claude transcript. Dynamic LoopForge
+the exact existing Claude transcript. On startup and clear, a fixed transport
+note points to the live status handle view: the initial prompt arrives as
+text without a submission handle. No handle is inferred or filled in. Dynamic LoopForge
 metadata remains in the supervisor for routing and is not copied into model
 context; the current prompt and live MCP schema carry the authoritative round
 facts and boundary. This keeps hook context stable across rounds and prevents
@@ -48,7 +50,9 @@ Before a startup or replacement invocation becomes ready, its current-session
 Tools remain denied until it matches. Session readiness alone is insufficient;
 missing, changed or timed-out delivery fails closed. Reuse can retry from a
 new host only after confirmed exit. This confirms hook-observed input, not
-provider receipt or model comprehension. The digest is volatile transport
+provider receipt or model comprehension. Claude Code 2.1.332 on Windows
+can insert a trailing LF in a long paste that lacks one. The adapter never
+trims or normalizes it: the mismatch requires confirmed-exit fallback. The digest is volatile transport
 state and never enters LoopForge history. Ordinary later operator messages
 remain possible. See [architecture](./ARCHITECTURE.md) for the state boundary.
 
@@ -68,7 +72,10 @@ boundaries. Background tasks/subagents, Agent View, workflows, experimental
 agent teams, asynchronous MCP task handoff and Windows shell handoff remain
 under Claude's native configuration. The adapter observes
 their lifecycle signals and blocks LoopForge submission or session handoff
-while tracked work remains active. `Monitor` remains available. `CronCreate`
+while tracked work remains active. For local async `Agent` launches with no
+ordinary task ID, an exact `agentId` is tracked until its `SubagentStop`;
+a generic task completion cannot release it. An unidentified background
+launch still blocks submission and handoff. `Monitor` remains available. `CronCreate`
 is denied because scheduled work can outlive the host lifecycle without an
 observable retirement signal. Child Agents cannot call LoopForge governance
 tools.

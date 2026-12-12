@@ -79,3 +79,31 @@ test("experimental relay leaves output tokens uncapped when no limit is configur
     assert.equal(inspected?.max_tokens, 128000);
   } finally { await relay.close(); }
 });
+
+test("experimental relay retains split counters and counts an incomplete stream only as a failure", async () => {
+  const ok: ProbeMeasurement[] = [], failed: ProbeMeasurement[] = [];
+  const upstream = createServer((request, response) => {
+    request.resume();
+    response.write('data: {"type":"message_start","message":{"usage":{"input_tokens":42,"cache_read_input_tokens":128}}}\n\n');
+    response.write('data: {"type":"message_delta","usage":{"output_tokens":5}}\n\n');
+    response.write('data: {"type":"message_delta","usage":{"output_tokens":9}}\n\n');
+    response.end(request.url === "/v1/messages" ? 'data: {"type":"message_stop"}\n\n' : "");
+  });
+  upstream.listen(0, "127.0.0.1"); await once(upstream, "listening");
+  const address = upstream.address(); assert.ok(address && typeof address !== "string");
+  const relay = await startAnthropicProbe({ upstream: new URL(`http://127.0.0.1:${address.port}`), maximumRequests: 2,
+    inspect() {}, measured(value) { ok.push(value); }, onFailure(value) { failed.push(value); } });
+  const send = async (prefix: string) => (await fetch(`${relay.url}/${prefix}/messages`, {
+    method: "POST", body: JSON.stringify({ model: "probe", max_tokens: 64, messages: [] }),
+  })).text();
+  try {
+    await send("v1");
+    const incomplete = send("incomplete").catch(() => undefined);
+    await assert.rejects(relay.failed, /incomplete stream/);
+    await incomplete;
+    assert.equal(ok.length, 1); assert.equal(failed.length, 1);
+    assert.deepEqual(ok[0]?.usage, { input_tokens: 42, cache_read_input_tokens: 128, output_tokens: 9 });
+    assert.deepEqual(failed[0]?.usage, ok[0]?.usage);
+    assert.equal(failed[0]?.complete, false);
+  } finally { await relay.close(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve())); }
+});
