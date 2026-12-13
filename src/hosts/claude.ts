@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { ClaudeRuntime } from "./claude-runtime.js";
+import { stopLinuxProcessGroup } from "./linux-process-group.js";
 import { captureFixedCapabilities } from "./fixed-capabilities.js";
 import type {
   HostCapabilities,
@@ -75,6 +76,7 @@ function defaultExecutable(platform: NodeJS.Platform): string {
 }
 
 async function stopTree(pid: number, platform: NodeJS.Platform): Promise<void> {
+  if (platform === "linux") return stopLinuxProcessGroup(pid);
   if (platform === "win32") {
     await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
     return;

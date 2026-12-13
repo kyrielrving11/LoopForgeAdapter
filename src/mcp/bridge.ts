@@ -55,9 +55,11 @@ export class LoopForgeMcpBridge {
     // A held prompt retains its original contextMode. Re-delivering it is not
     // another invocation boundary. A retry escalation has a submission receipt
     // even though it stays in the same round. Never compare transaction IDs:
-    // a dream or an instruction-only recompile can legitimately change them.
+    // Dream, instruction edits and operator answers can rotate them.
+    const canRedeliver = name === "loopforge_dream" || name === "loopforge_next" ||
+      (name === "loopforge_operator_assist" && args.operation === "respond");
     if (classification.kind === "prompt" && classification.metadata.contextMode === "fresh_invocation" &&
-        (name === "loopforge_dream" || name === "loopforge_next")) {
+        canRedeliver) {
       const { ok, submission_receipt, submissionHandle: current } = classification.metadata;
       const previous = args.submissionHandle;
       if (ok === true && submission_receipt === undefined && isHandle(previous) && isHandle(current) &&
@@ -65,16 +67,7 @@ export class LoopForgeMcpBridge {
         return { kind: "forward", classification, result };
       }
     }
-    if (name !== "loopforge_next") {
-      if (classification.kind === "prompt") {
-        switch (classification.metadata.contextMode) {
-          case "same_invocation": return { kind: "same_invocation", classification, result };
-          case "same_round_retry": return { kind: "same_round_retry", classification, result };
-          case "fresh_invocation": return { kind: "fresh_invocation", classification, result };
-        }
-      }
-      return { kind: "forward", result };
-    }
+    if (name !== "loopforge_next" && classification.kind !== "prompt") return { kind: "forward", result };
 
     switch (classification.kind) {
       case "prompt": {

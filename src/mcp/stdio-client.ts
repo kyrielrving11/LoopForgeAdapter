@@ -65,16 +65,20 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   async close(): Promise<void> {
     const child = this.child;
     if (!child) return;
-    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
     this.lineReader?.close();
     child.stdin.destroy();
     child.stdout.destroy();
     child.stderr.destroy();
-    child.kill();
-    await Promise.race([
-      exited,
-      new Promise<void>((resolve) => setTimeout(resolve, 2000)),
-    ]);
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>((resolve, reject) => {
+        let timer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+          timer = setTimeout(() => reject(new Error("MCP server termination could not be confirmed")), 2000);
+        }, 2000);
+        child.once("close", () => { clearTimeout(timer); resolve(); });
+        child.kill();
+      });
+    }
     this.child = undefined;
     this.started = undefined;
     this.rejectPending(new Error("MCP client closed"));

@@ -21,6 +21,7 @@ Options:
   --mcp-config FILE               Existing Claude MCP config to extend
   --capability-file FILE          Preload explicit UTF-8 capability documentation (repeatable)
   --claude-runtime MODE           restart (default) or reuse with native session hooks
+  --timeout-seconds N             Pause after N seconds from first delivery (default: disabled)
   --claude-session-id ID           resume this Claude session (resume command only)
   --loopforge-command COMMAND     LoopForge MCP command (default: loopforge)
   --loopforge-cli FILE            Use this LoopForge dist/cli.js entrypoint
@@ -49,6 +50,7 @@ export interface AdapterCliOptions {
   mcpConfigPath?: string;
   claudeRuntime: "restart" | "reuse";
   claudeSessionId?: string;
+  timeoutSeconds?: number;
   capabilityFiles: string[];
   input: Record<string, unknown>;
 }
@@ -91,6 +93,7 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   let mcpConfigPath: string | undefined;
   let claudeRuntime: "restart" | "reuse" = "restart";
   let claudeSessionId: string | undefined;
+  let timeoutSeconds: number | undefined;
   const capabilityFiles: string[] = [];
   let inputJson: string | undefined;
   let inputFile: string | undefined;
@@ -107,6 +110,13 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
     const flag = args[index];
     if (flag === "--workspace") {
       [workspace, index] = value(args, index, flag);
+    } else if (flag === "--timeout-seconds") {
+      const [seconds, nextIndex] = value(args, index, flag);
+      if (!/^\d+$/.test(seconds) || Number(seconds) < 1 || Number(seconds) > 2147483) {
+        throw new Error("--timeout-seconds must be an integer from 1 to 2147483");
+      }
+      timeoutSeconds = Number(seconds);
+      index = nextIndex;
     } else if (flag === "--mcp-config") {
       [mcpConfigPath, index] = value(args, index, flag);
     } else if (flag === "--capability-file") {
@@ -207,6 +217,7 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
     loopforgeCommand,
     loopforgeArgs,
     claudeRuntime,
+    ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
     ...(claudeSessionId === undefined ? {} : { claudeSessionId }),
     capabilityFiles,
     ...(loopforgeCliPath === undefined ? {} : { loopforgeCliPath }),
@@ -376,18 +387,31 @@ export async function run(argv = process.argv.slice(2)): Promise<number> {
       })}\n`, "utf8"),
     } : {}),
   });
-  let interrupt: Promise<unknown> | undefined;
-  const onInterrupt = () => {
+  let interrupt: Promise<number> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pause = async (exitCode: number): Promise<number> => {
     const loopId = supervisor.activeLoopIdValue;
-    interrupt ??= supervisor.pause().catch((error: unknown) => {
-      process.stderr.write(`LoopForge pause failed: ${error instanceof Error ? error.message : String(error)}\n`);
-    }).then((result) => {
-      if (!result) return;
+    try {
+      const result = await supervisor.pause();
+      // An in-flight terminal submission can win the supervisor queue.
+      if (!result) return supervisor.activeInvocation ? 1 : 0;
+      if (result.isError) {
+        process.stderr.write("LoopForge pause failed.\n");
+        printResult(result);
+        return 1;
+      }
       process.stdout.write(`LoopForge paused${loopId ? ` (${loopId})` : ""}.\n`);
       printResult(result);
-    });
+      return exitCode;
+    } catch (error) {
+      process.stderr.write(`LoopForge pause failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
   };
+  const onInterrupt = () => { interrupt ??= pause(0); };
+  const onTerminate = () => { interrupt ??= pause(143); };
   process.once("SIGINT", onInterrupt);
+  if (process.platform === "linux") process.once("SIGTERM", onTerminate);
   try {
     const input = parsed.command === "start"
       ? parsed.input
@@ -399,18 +423,21 @@ export async function run(argv = process.argv.slice(2)): Promise<number> {
     if (supervisor.activeLoopIdValue) {
       process.stdout.write(`LoopForge loop: ${supervisor.activeLoopIdValue}\n`);
     }
-    const exitCode = await drive(supervisor, invocation, onInterrupt);
-    if (interrupt) await interrupt;
-    else if (supervisor.activeInvocation) {
-      const loopId = supervisor.activeLoopIdValue;
-      const paused = await supervisor.pause();
-      process.stdout.write(`Claude invocation ended without closing the round; LoopForge paused${loopId ? ` (${loopId})` : ""}.\n`);
-      if (paused) printResult(paused);
-      return exitCode === undefined || exitCode === 0 ? 0 : 1;
+    if (parsed.timeoutSeconds !== undefined) {
+      timer = setTimeout(() => {
+        if (interrupt) return;
+        process.stderr.write(`[LoopForge Adapter] Run timeout after ${parsed.timeoutSeconds}s. Requesting pause.\n`);
+        interrupt = pause(124);
+      }, parsed.timeoutSeconds * 1000);
     }
-    return 0;
+    const exitCode = await drive(supervisor, invocation, onInterrupt);
+    clearTimeout(timer);
+    if (!interrupt && supervisor.activeInvocation) interrupt = pause(exitCode ? 1 : 0);
+    return interrupt ? await interrupt : 0;
   } finally {
+    clearTimeout(timer);
     process.removeListener("SIGINT", onInterrupt);
+    process.removeListener("SIGTERM", onTerminate);
     await supervisor.stop("adapter_error").catch(() => undefined);
     await loopforge.close();
   }

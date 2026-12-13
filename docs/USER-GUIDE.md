@@ -9,10 +9,19 @@ without a learned profile or independent history store.
 
 Use Node.js >=18, an interactive terminal, a complete local Claude Code
 >=2.1.323 installation and a separately installed or built LoopForge runtime.
-The recorded native acceptance baseline is Windows, Node.js 24.16.0, Claude
-Code 2.1.323 and LoopForge 4.0.7. Other LoopForge releases, host versions and
-Linux/macOS require their own native acceptance run. Version checks alone do
-not certify future releases.
+LoopForge 4.1.7 (`fe0dfd5`) and Claude Code 2.1.332 passed MCP lifecycle
+and native held-round tests on Windows (Node.js 24.16.0) and Linux
+(Debian Bookworm container, Node.js 18.20.8) with a local scripted provider.
+Run `npm ci` on each platform for native PTY support. Claude Code's npm
+installer for 2.1.332 declares Node.js >=22, so use Node.js 22 or newer
+when installing that package. macOS has not undergone equivalent testing.
+
+On Linux, send SIGTERM to the adapter CLI itself to request a pause
+(exit 143 on successful pause). Allow time for LoopForge to respond.
+The adapter waits for the Claude PTY process group to exit and escalates
+to SIGKILL after 1.5 seconds. Separately detached groups are outside this
+check. Use an init process in containers to reap orphaned children.
+Long Unix socket paths fall back to short random paths under `/tmp`.
 
 Run `claude` directly in the target workspace first to complete authentication,
 provider setup and trust. Provider environment is inherited. DeepSeek users
@@ -41,6 +50,17 @@ After building, optionally run `npm install -g .` to install the
 that the adapter has been published on npm.
 
 ## Start, pause and resume
+
+For unattended runs, add `--timeout-seconds 1800` to `start` or `resume`.
+The optional budget begins at first confirmed prompt delivery and spans all
+rounds and Claude sessions for that command. At expiry the CLI requests a
+pause after any in-flight submission or handoff. A successful timeout pause
+returns 124. A failed pause returns 1. Startup and cleanup can add wall time.
+Specify a new budget on resume. Pausing preserves existing file edits.
+
+If you see `Claude denied`, check workspace permissions. Some denials can
+only be confirmed at the next submission. The adapter does not grant access
+or retry writes.
 
 When LoopForge is installed:
 
@@ -111,7 +131,11 @@ observed by the hook, not provider receipt or model understanding.
 that invocation and the MCP server running; it does not clear the transcript
 or call `invocationLost`. `fresh_invocation` (L2) withholds the old result and
 starts a clean Claude session. In `reuse` mode, `/clear` creates that session
-inside the same PTY. A fresh session may still represent the same logical
+inside the same PTY. A full Dream, an operator answer or a `next` redelivery
+can retain the original L2 label. When the session and round match and
+there is no submission receipt, the adapter refreshes the current prompt
+in place. Use the latest returned `submissionHandle` for the next submission.
+A fresh session may still represent the same logical
 round. LoopForge decides these boundaries. Host reuse preserves services and skill availability, not prior dialogue, tool outputs, expanded
 skill bodies, implicit habits or guaranteed provider KV/prefix cache hits.
 Explicitly selected reference text can be supplied separately as described below.

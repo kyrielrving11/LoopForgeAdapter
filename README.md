@@ -14,9 +14,12 @@ a second history store.
 
 Requirements: Node.js >=18, a working local Claude Code >=2.1.323 installation,
 an interactive terminal and a separately installed/built LoopForge runtime.
-The recorded native acceptance baseline is Windows with Node.js 24.16.0,
-Claude Code 2.1.323 and a LoopForge 4.0.7 checkout. Other LoopForge releases
-and platforms require their own validation.
+LoopForge 4.1.7 (`fe0dfd5`) and Claude Code 2.1.332 passed MCP lifecycle
+and native held-round tests on Windows (Node.js 24.16.0) and Linux
+(Debian Bookworm container, Node.js 18.20.8) with a scripted local model
+provider. Install dependencies on each platform with `npm ci` because
+`node-pty` uses native binaries. Check the Node.js requirement of your
+Claude Code installer separately.
 
 Clone the repository, then install and build:
 
@@ -49,9 +52,9 @@ Choose reuse with `--claude-runtime reuse`. A failed clear falls back to a
 confirmed host restart. `same_invocation` (L1) and `same_round_retry` (L0)
 return through the MCP tool result to the same Claude session. Only
 `fresh_invocation` (L2) creates a clean model session; LoopForge determines
-that boundary from the submitted `next_context` and loop state. A full Dream
-or `next` redelivery of the same held prompt can still say L2: it updates
-the current session rather than starting another one. A rejection that
+that boundary from the submitted `next_context` and loop state. A full Dream,
+an operator answer or a `next` redelivery can retain the held prompt's L2
+label. These refresh the prompt in the current session. A rejection that
 escalates to a fresh attempt still replaces the session.
 
 Startup and replacement also wait for Claude's `UserPromptSubmit` hook to

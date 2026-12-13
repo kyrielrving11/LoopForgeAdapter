@@ -11,12 +11,20 @@ LoopForge 提供已提交事实与当前轮信息，Agent 负责判断和行动�
 - 已完整安装的 Claude Code >=2.1.323。驱动会检查版本和所需参数；
   升级后仍需重新验收，不能仅凭版本号保证兼容。
 - 单独安装的 LoopForge，或已构建的源码入口 `loopforge/dist/cli.js`。
-  已记录的原生验收基线是 LoopForge 4.0.7；其他 LoopForge 版本需要单独验收。
 - 在目标工作区先直接运行 `claude`，完成认证、模型配置及工作区信任。
 
-当前真实宿主验收环境是 Windows、Node.js 24.16.0、Claude Code
-2.1.323。Linux/macOS 和其他版本尚未经过同等验收。
-交互终端依赖 `node-pty`；Windows 使用 ConPTY。
+Windows（Node.js 24.16.0）和 Linux（Debian Bookworm 容器、Node.js
+18.20.8）均已使用 LoopForge 4.1.7（`fe0dfd5`）、Claude Code 2.1.332
+和本地模拟模型服务验证 MCP 生命周期和同轮提示重发。macOS 尚未同等验证。
+请在目标系统重新执行 `npm ci` 安装原生 `node-pty` 依赖。Claude Code
+2.1.332 的 npm 安装包声明要求 Node.js >=22，通过 npm 安装时请使用
+满足该要求的版本。
+
+在 Linux 上，向适配器 CLI 单独发送 `SIGTERM` 会请求暂停，成功暂停后返回
+143。请为 LoopForge 保留响应时间。适配器会等待 Claude PTY 进程组退出，
+1.5 秒后仍未退出则向该组发送 `SIGKILL`。另建进程组的任务不在此范围内。
+容器中建议使用 `--init` 回收孤儿进程。临时目录过长时，两个 Unix Socket
+会改用 `/tmp` 下的随机短路径。
 
 模型服务沿用 Claude Code 的环境配置。DeepSeek 用户按
 [官方接入说明](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/claude_code)
@@ -97,7 +105,21 @@ LoopForge 的 `same_invocation`（L1）和 `same_round_retry`（L0）都作为
 同一 PTY 的 `/clear` 建立新 session。新 session 也可能仍是同一个逻辑轮次，
 不可用 Claude session 数推算 LoopForge 轮次。
 
+Dream 返回完整提示、转交人工答复或 `next` 重发提示时，提示可能保留原来的
+L2 标记。如果新旧句柄属于同一个 LoopForge 会话和轮次，且没有提交回执，
+适配器会在当前 Claude 会话内更新提示。下一次提交请使用最新返回的
+`submissionHandle`。
+
 ## 4. 暂停和恢复
+
+无人值守时，可在 `start` 或 `resume` 后加 `--timeout-seconds 1800`。
+默认不限时。计时从本次命令第一次确认提示送达后开始，跨轮、跨会话累计，
+到期后请求暂停，等待正在处理的提交或交接结束。成功暂停返回退出码
+`124`，暂停失败返回 `1`。启动耗时和退出清理不计入这个预算。
+恢复时重新指定时限。暂停不会撤销已经写入的文件。
+
+看到 `Claude denied` 时，请检查目标项目的权限配置。部分拒绝可能只在
+下次提交时才被确认。适配器不会自动放宽权限或重试写入。
 
 启动后会打印 `LoopForge loop: <id>`，请记录此 ID。按 Ctrl+C 请求
 停止宿主并暂停 LoopForge，以终端返回的暂停结果为准。

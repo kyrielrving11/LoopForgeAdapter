@@ -225,10 +225,22 @@ export class ClaudeRuntime {
     this.delivery?.reject(new Error("Claude runtime stopped before prompt delivery confirmation"));
     this.delivery = undefined;
     const terminal = this.terminal;
-    if (terminal && !this.exited) {
+    const linux = this.options.platform === "linux";
+    if (terminal && (!this.exited || linux)) {
       try { await this.options.stopProcessTree(terminal.pid); }
-      catch { terminal.kill(); }
-      const confirmed = await Promise.race([this.exit.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000))]);
+      catch (error) {
+        if (!this.exited) terminal.kill();
+        // A single PTY exit cannot substitute for Linux group confirmation.
+        if (linux) {
+          await this.lifecycle.close();
+          throw error;
+        }
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const confirmed = await Promise.race([
+        this.exit.then(() => true),
+        new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 5000); }),
+      ]).finally(() => clearTimeout(timer));
       if (!confirmed) {
         terminal.kill();
         // A missing exit event is not proof the old host is dead. Fail closed;
@@ -349,10 +361,13 @@ export class ClaudeRuntime {
       }
       if (event.hook_event_name === "PreToolUse") {
         const output = this.execution!.preTool(event);
-        if (output.adapterAdmission && event.tool_name === `mcp__${this.options.bridgeServerName}__loopforge_next`) {
-          output.pendingBashIds = this.execution!.pendingBashIds();
+        if (output.adapterAdmission && event.tool_use_id && event.tool_name === `mcp__${this.options.bridgeServerName}__loopforge_next`) {
+          output.pendingToolIds = this.execution!.pendingToolIds(event.tool_use_id);
         }
         return output;
+      }
+      if (event.hook_event_name === "PermissionDenied") {
+        this.report(`Claude denied ${event.tool_name ?? "a pending tool"}. Check workspace permission rules if progress stalls.`);
       }
       this.execution!.observe(event);
       return {};

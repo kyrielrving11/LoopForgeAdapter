@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { confirmedToolDenials } from "../src/hosts/claude-denials.js";
 import { test } from "node:test";
 import { ClaudeExecutionBoundary } from "../src/hosts/claude-execution.js";
 import type { ClaudeHookInput } from "../src/hosts/claude-lifecycle.js";
@@ -98,13 +102,31 @@ test("a tracked background task stops blocking after an explicit completion even
   boundary.begin("loopforge_next", token)();
 });
 
-test("a host-confirmed dontAsk rejection retires only its exact Bash owner", () => {
+test("dontAsk reconciliation retires only confirmed pending tools and excludes the submission", async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lf-denial-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const transcript_path = path.join(dir, "native.jsonl");
   const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
   boundary.preTool(event("PreToolUse", "denied", "Bash"));
+  boundary.preTool(event("PreToolUse", "write", "Write"));
+  const stale = admission(boundary.preTool(event("PreToolUse", "status", "mcp__loopforge-adapter__loopforge_status")));
   boundary.preTool(event("PreToolUse", "live", "Read"));
-  boundary.observe(event("ConfirmedBashDenials", "", "", { deniedBashIds: ["denied", "live"] }));
+  const raw = { ...event("PreToolUse", "submit", submit), transcript_path };
+  const token = admission(boundary.preTool(raw));
+  const row = (id: string, sessionId = "native", reasonCode = "mode:dontAsk") => JSON.stringify({
+    sessionId, type: "user", toolDenialKind: "permission-rule", permissionDecision: { decision: "reject", reasonCode },
+    message: { content: [{ type: "tool_result", is_error: true, tool_use_id: id }] },
+  });
+  writeFileSync(transcript_path, [row("live", "other"), row("live", "native", "unknown"),
+    row("submit"), row("denied"), row("write"), row("status")].join("\n"));
+  const denied = await confirmedToolDenials(raw, boundary.pendingToolIds("submit"));
+  assert.deepEqual(denied, ["denied", "write", "status"]);
+  for (const id of denied) boundary.observe(event("PermissionDenied", id));
+  assert.throws(() => boundary.begin("loopforge_status", stale), /admission/);
+  assert.throws(() => boundary.begin("loopforge_next", token), /must finish/);
   assert.equal(boundary.canReplace(), false);
   boundary.observe(event("PostToolUse", "live", "Read"));
+  boundary.begin("loopforge_next", token)();
   assert.equal(boundary.canReplace(), true);
 });
 

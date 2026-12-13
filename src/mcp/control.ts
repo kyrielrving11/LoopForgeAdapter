@@ -1,6 +1,5 @@
 import net from "node:net";
-import os from "node:os";
-import path from "node:path";
+import { localEndpoint } from "../local-endpoint.js";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import type { McpToolDefinition } from "./bridge.js";
@@ -35,11 +34,6 @@ export interface BridgeControlEndpoint {
 
 type ControlMessage = ControlHello | BridgeControlRequest | BridgeControlResponse;
 
-function endpointPath(): string {
-  if (process.platform === "win32") return `\\\\.\\pipe\\loopforge-adapter-${randomUUID()}`;
-  return path.join(os.tmpdir(), `loopforge-adapter-${randomUUID()}.sock`);
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -64,7 +58,7 @@ export type ControlRequestHandler = (request: BridgeControlRequest) => Promise<B
  * The random address and token are both required; no network listener is used.
  */
 export class BridgeControlServer {
-  private readonly address = endpointPath();
+  private readonly address = localEndpoint("adapter");
   private readonly token = randomUUID();
   private server: net.Server | undefined;
   private socket: net.Socket | undefined;

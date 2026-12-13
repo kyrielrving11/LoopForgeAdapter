@@ -4,8 +4,8 @@ import { createInterface } from "node:readline";
 import type { ClaudeRawHookInput } from "./claude-hook-input.js";
 
 /** dontAsk may omit PermissionDenied. Verify the host decision before releasing
- * a Bash owner. A tool's own output, even if it quotes a denial, is insufficient. */
-export async function confirmedBashDenials(raw: ClaudeRawHookInput, pendingIds: string[]): Promise<string[]> {
+ * a tool owner. A tool's own output, even if it quotes a denial, is insufficient. */
+export async function confirmedToolDenials(raw: ClaudeRawHookInput, pendingIds: string[]): Promise<string[]> {
   const ids = new Set(pendingIds);
   if (!ids.size || typeof raw.transcript_path !== "string" ||
       path.basename(raw.transcript_path) !== raw.session_id + ".jsonl") return [];

@@ -233,7 +233,7 @@ test("real LoopForge L1 same_invocation prompt stays in the current host invocat
   }
 });
 
-test("real LoopForge operator assistance response publishes a held prompt", { skip: lifecycleE2eSkip }, async () => {
+test("real LoopForge operator answer refreshes L2 in place and the new handle commits", { skip: lifecycleE2eSkip }, async () => {
   const project = workspace();
   const loopId = randomUUID();
   const loopforge = client(project);
@@ -260,14 +260,22 @@ test("real LoopForge operator assistance response publishes a held prompt", { sk
       requestId: requestBody.requestId,
       response: "Continue with the conservative option.",
     });
-    assert.equal(answered.kind, "handoff");
-    assert.equal(host.starts.length, 2);
-    assert.deepEqual(host.stops.map((stop) => stop.reason), ["fresh_invocation"]);
+    assert.equal(answered.kind, "deliver");
+    assert.equal(host.starts.length, 1);
+    assert.deepEqual(host.stops, []);
     const answeredPrompt = classifyLoopForgeNextResult(answered.result);
     assert.equal(answeredPrompt.kind, "prompt");
     if (answeredPrompt.kind === "prompt") {
       assert.equal(answeredPrompt.metadata.contextMode, "fresh_invocation");
       assert.equal(answeredPrompt.metadata.contextReason, "first_round");
+      const handle = answeredPrompt.metadata.submissionHandle;
+      assert.notDeepEqual(handle, initialHandle);
+      const completed = await supervisor.handleAgentToolCall("loopforge_next", {
+        submissionHandle: handle,
+        evaluation: { outcome: "success", should_continue: false, memory_patch: {} },
+      });
+      assert.equal(completed.kind, "terminal");
+      assert.equal(JSON.parse(completed.result.content?.[0]?.text ?? "{}").stopReason, "completed");
     }
   } finally {
     await supervisor.stop("adapter_error").catch(() => undefined);

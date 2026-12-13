@@ -1,6 +1,5 @@
 import net from "node:net";
-import os from "node:os";
-import path from "node:path";
+import { localEndpoint } from "../local-endpoint.js";
 import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 
@@ -21,8 +20,6 @@ export interface ClaudeHookInput {
   backgroundTaskId?: string;
   /** Local Agent launch identity, distinct from the caller and task IDs. */
   launchedAgentId?: string;
-  /** Exact host-confirmed permission denials for pending Bash calls. */
-  deniedBashIds?: string[];
   /** Host task lifecycle state; only control metadata, never task output. */
   backgroundTaskState?: string;
 }
@@ -42,9 +39,7 @@ export function claudeSubmittedPromptHash(prompt: string): string {
 
 /** Ephemeral host lifecycle signals only; no transcript or round facts. */
 export class ClaudeLifecycleServer {
-  private readonly address = process.platform === "win32"
-    ? `\\\\.\\pipe\\loopforge-claude-${randomUUID()}`
-    : path.join(os.tmpdir(), `loopforge-claude-${randomUUID()}.sock`);
+  private readonly address = localEndpoint("claude");
   private readonly token = randomUUID();
   private readonly sockets = new Set<net.Socket>();
   private server: net.Server | undefined;

@@ -451,7 +451,7 @@ test("Supervisor refreshes held L2 prompts without consuming a second fresh boun
       submissionHandle: { ...submissionHandle, transactionId: text }, ...extra,
     }) },
   ] });
-  const updates = [held("dream"), held("dream"), held("instruction")];
+  const updates = [held("dream"), held("dream"), held("instruction"), held("answer")];
   const loopforge = new FakeLoopForge([held("t"), ...updates, held("retry", {
     contextReason: "rejection_escalation", submission_receipt: { disposition: "rejected" },
   })]);
@@ -460,11 +460,15 @@ test("Supervisor refreshes held L2 prompts without consuming a second fresh boun
   try {
     const first = await supervisor.start({ task: "do work" });
     assert.ok(first);
-    for (const [i, name] of ["loopforge_dream", "loopforge_next", "loopforge_next"].entries()) {
-      const route = await supervisor.handleAgentToolCall(name, {
-        submissionHandle: i === 2 ? { ...submissionHandle, transactionId: "dream" } : submissionHandle,
-        ...(i === 2 ? { currentUserInstruction: "updated" } : {}),
-      });
+    const calls = [
+      ["loopforge_dream", { submissionHandle }],
+      ["loopforge_next", { submissionHandle }],
+      ["loopforge_next", { submissionHandle: { ...submissionHandle, transactionId: "dream" }, currentUserInstruction: "updated" }],
+      ["loopforge_operator_assist", { submissionHandle: { ...submissionHandle, transactionId: "instruction" },
+        operation: "respond", requestId: "q", response: "Continue" }],
+    ] as const;
+    for (const [i, [name, args]] of calls.entries()) {
+      const route = await supervisor.handleAgentToolCall(name, args);
       assert.equal(route.kind, "deliver");
       if (route.kind === "deliver") assert.equal(route.result, updates[i]);
       assert.equal(host.promptUpdates.at(-1)?.invocation, first);
