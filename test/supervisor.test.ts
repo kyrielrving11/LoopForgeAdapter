@@ -276,6 +276,52 @@ test("Supervisor rejects a continuing LoopForge prompt if resume would invent a 
   }
 }));
 
+test("conflicting resume options never change core lifecycle state", async () => tempWorkspace(async (workspace) => {
+  const host = new FakeHost();
+  const loopforge = new FakeLoopForge([]);
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace, resumeSessionId: "existing" });
+  await assert.rejects(supervisor.resume({ loopId: "loop", invocationLost: true }), /Cannot declare invocationLost/);
+  assert.deepEqual(loopforge.calls, []);
+  assert.deepEqual(host.starts, []);
+}));
+
+test("a failed delivery never sends an unguarded pause or hides the original failure", async () => tempWorkspace(async (workspace) => {
+  const submissionHandle = { sessionId: "session", roundId: "round", transactionId: "transaction" };
+  for (const mode of ["old-server", "changed", "unreachable", "paused"]) {
+    const host = new FakeHost();
+    const requests: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const loopforge: LoopForgeMcpClient = {
+      async listTools() {
+        return [{ name: "loopforge_pause", inputSchema: { properties:
+          mode === "old-server" ? { sessionId: {} } : { sessionId: {}, submissionHandle: {} } } }];
+      },
+      async callTool(name, args) {
+        requests.push({ name, args });
+        if (name === "loopforge_resume") return { content: [
+          { type: "text", text: "fresh" },
+          { type: "text", text: JSON.stringify({ ok: true, loopId: "loop", sessionId: "session",
+            submissionHandle, contextMode: "fresh_invocation", contextReason: "first_round" }) },
+        ] };
+        if (mode === "unreachable") throw new Error("Lost pause receipt");
+        return { isError: mode === "changed", content: [{ type: "text", text: JSON.stringify({
+          ok: mode === "paused", sessionId: "session", status: "paused",
+        }) }] };
+      },
+    };
+    const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace, resumeSessionId: "existing" });
+    await assert.rejects(supervisor.resume({ loopId: "loop" }), (error: Error) => {
+      assert.match(error.message, /Cannot resume a Claude transcript/);
+      assert.match(error.message, mode === "paused" ? /paused the undelivered prompt/ : /Pause unconfirmed/);
+      return true;
+    });
+    assert.deepEqual(requests.slice(1), mode === "old-server" ? [] : [
+      { name: "loopforge_pause", args: { sessionId: "session", submissionHandle } },
+    ]);
+    assert.equal(host.starts.length, 0);
+    assert.equal(supervisor.activeInvocation, undefined);
+  }
+}));
+
 test("Supervisor fences queued old calls and waits for an atomic warm handoff", async () => tempWorkspace(async (workspace) => {
   let replaced!: () => void;
   let release!: () => void;

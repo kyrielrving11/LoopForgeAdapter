@@ -24,7 +24,7 @@ export interface LoopForgePromptMetadata {
 export type LoopForgeResultClassification =
   | { kind: "prompt"; prompt: string; metadata: LoopForgePromptMetadata; result: McpToolResult }
   | { kind: "terminal"; result: McpToolResult }
-  | { kind: "error"; result: McpToolResult }
+  | { kind: "error"; code?: string; result: McpToolResult }
   | { kind: "invalid"; reason: string; result: McpToolResult };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -46,25 +46,33 @@ function parseMetadata(value: string): LoopForgePromptMetadata | null {
   return parsed as LoopForgePromptMetadata;
 }
 
-function isJsonObjectText(value: string): boolean {
+function objectText(value: string): Record<string, unknown> | undefined {
   try {
     const parsed: unknown = JSON.parse(value);
-    return isRecord(parsed);
+    return isRecord(parsed) ? parsed : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 export function classifyLoopForgeNextResult(result: McpToolResult): LoopForgeResultClassification {
-  if (result.isError === true) return { kind: "error", result };
   const content = result.content;
+  // Prompt-less refusals and terminal results both have one JSON block.
+  // An explicit submission failure takes precedence over an outer ok flag.
+  const block = Array.isArray(content) && content.length === 1 ? content[0] : undefined;
+  const body = block?.type === "text" && typeof block.text === "string" ? objectText(block.text) : undefined;
+  if (result.isError === true || body?.ok === false || isRecord(body?.submissionError)) {
+    const error = body?.error ?? body?.submissionError;
+    return isRecord(error) && typeof error.code === "string"
+      ? { kind: "error", code: error.code, result } : { kind: "error", result };
+  }
   if (!Array.isArray(content)) return { kind: "invalid", reason: "MCP result has no content array", result };
   const promptItem = content.find((item) => item?.type === "text" && typeof item.text === "string" && item.text.length > 0);
   if (!promptItem || typeof promptItem.text !== "string") return { kind: "terminal", result };
   const promptIndex = content.indexOf(promptItem);
   const metadataItem = content.slice(promptIndex + 1).find((item) => item?.type === "text" && typeof item.text === "string");
   if (!metadataItem || typeof metadataItem.text !== "string") {
-    if (isJsonObjectText(promptItem.text)) return { kind: "terminal", result };
+    if (body || (!block && objectText(promptItem.text))) return { kind: "terminal", result };
     return { kind: "invalid", reason: "Prompt result has no structured metadata content block", result };
   }
   const metadata = parseMetadata(metadataItem.text);

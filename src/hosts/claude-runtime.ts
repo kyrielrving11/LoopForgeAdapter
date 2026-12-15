@@ -10,6 +10,7 @@ import { claudeIsolation, exposeClaudeSkills } from "./claude-isolation.js";
 import { ClaudeExecutionBoundary } from "./claude-execution.js";
 import { captureFixedCapabilities, type FixedCapabilityBackground } from "./fixed-capabilities.js";
 import { renderClaudeHostContext } from "./claude-metadata.js";
+import { windowsPtyNeedsPaste } from "./windows-pty.js";
 
 class ClaudeInvocation implements InvocationHandle {
   readonly invocationId = randomUUID();
@@ -177,7 +178,9 @@ export class ClaudeRuntime {
       const skills = exposeClaudeSkills(this.directory, this.workspace, isolation.env, isolation.pluginIds);
       for (const skillPlugin of skills) args.push(`--plugin-dir=${skillPlugin}`);
       if (this.options.mcpConfigPath) args.push(`--mcp-config=${this.options.mcpConfigPath}`);
-      args.push(input.prompt);
+      const paste = this.options.platform === "win32" &&
+        windowsPtyNeedsPaste(this.options.executable, args, input.prompt);
+      if (!paste) args.push(input.prompt);
       this.terminal = this.options.ptyFactory(this.options.executable, args, {
         name: "xterm-256color", cols: 120, rows: 40, cwd: this.workspace,
         env: { ...isolation.env, LOOPFORGE_CLAUDE_HOOK_ENDPOINT: endpoint.address, LOOPFORGE_CLAUDE_HOOK_TOKEN: endpoint.token },
@@ -192,6 +195,9 @@ export class ClaudeRuntime {
         this.exitResolve();
       });
       const invocation = await ready;
+      // For a long Windows command, the host starts without a prompt. Session
+      // identity and the bridge tool list must be confirmed before any input.
+      if (paste) await this.pastePrompt(input.prompt);
       await delivered;
       return invocation;
     } catch (error) {
@@ -215,13 +221,20 @@ export class ClaudeRuntime {
     this.terminal!.write("\r");
     const next = await ready;
     old.finish(0, "fresh_invocation");
-    this.terminal!.write(`\u001b[200~${input.prompt}\u001b[201~`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    this.terminal!.write("\r");
+    await this.pastePrompt(input.prompt);
     await delivered;
     this.activePrompt = input.prompt;
     next.push({ type: "diagnostic", message: `Reused Claude process ${next.pid}; confirmed a new session ${next.sessionId} and exact prompt delivery.` });
     return next;
+  }
+
+  private async pastePrompt(prompt: string): Promise<void> {
+    if (/\x1b\[20[01]~/.test(prompt)) throw new Error("Claude prompt contains a bracketed paste delimiter");
+    if (!this.delivery || this.retiring || this.exited) return;
+    this.terminal!.write(`\u001b[200~${prompt}\u001b[201~`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Do not send a stray Enter after an early receipt, timeout or exit.
+    if (this.delivery && !this.retiring && !this.exited) this.terminal!.write("\r");
   }
 
   report(message: string): void { this.active?.push({ type: "diagnostic", message }); }

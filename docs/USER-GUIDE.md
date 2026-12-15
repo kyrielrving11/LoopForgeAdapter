@@ -104,6 +104,14 @@ use the default cold recovery. LoopForge still decides whether its loop is
 resumable; do not edit the Vault or manufacture another round to bypass that
 decision.
 
+If a host cannot accept a held prompt, the adapter reports the delivery
+failure and the loop ID. With a core advertising the optional
+`loopforge_pause.submissionHandle` guard, it requests a pause of that exact
+idle transaction. A newer revision, a busy session or a lost lease prevents
+the pause. If the adapter reports an unconfirmed pause, inspect the loop
+before retrying. Older cores receive no automatic pause request. For a
+fresh prompt refused with a transcript ID, retry without `--claude-session-id`.
+
 ## Choose a runtime mode
 
 | Mode | Behavior |
@@ -121,6 +129,13 @@ tools. Whitespace and newlines are not normalized. A missing or different
 receipt fails closed; reuse can fall back to a confirmed host restart. The
 digest is volatile and never becomes LoopForge history. This checks input
 observed by the hook, not provider receipt or model understanding.
+
+On Windows, the adapter measures the escaped PTY command line. If adding
+the prompt exceeds the process limit, it starts Claude without that argument,
+waits for the session and configured bridge, then submits the full text by
+bracketed paste. The same digest check applies. Oversized launch options,
+embedded paste delimiters and altered text fail delivery. The adapter does
+not trim memory or constraints to fit the command line.
 
 `same_invocation` (L1) and `same_round_retry` (L0) return through the
 `loopforge_next` MCP result to the current Claude session. The adapter keeps

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createRequire } from "node:module";
+import { createConnection } from "node:net";
 import { test } from "node:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ClaudeCodeDriver, type PtyFactory, type PtyProcess } from "../src/hosts/claude.js";
-import { callClaudeLifecycleHook, claudePromptHash, type ClaudeHookEndpoint, type ClaudeHookInput } from "../src/hosts/claude-lifecycle.js";
+import { callClaudeLifecycleHook, claudePromptHash, claudeSubmittedPromptHash, type ClaudeHookEndpoint, type ClaudeHookInput } from "../src/hosts/claude-lifecycle.js";
+import { windowsPtyNeedsPaste } from "../src/hosts/windows-pty.js";
 
 class HookPty implements PtyProcess {
   readonly pid = 4567;
@@ -16,6 +20,119 @@ class HookPty implements PtyProcess {
   onData(): { dispose(): void } { return { dispose() {} }; }
   onExit(listener: (event: { exitCode: number }) => void): { dispose(): void } { this.exits.push(listener); return { dispose() {} }; }
 }
+
+test("Windows preflight matches the installed node-pty escaping at the CreateProcessW boundary", () => {
+  // Compare with the dependency only in tests. Runtime must not import private package paths.
+  const { argsToCommandLine } = createRequire(import.meta.url)("node-pty/lib/windowsPtyAgent.js") as {
+    argsToCommandLine(file: string, args: string[]): string;
+  };
+  const executable = "C:\\Program Files\\Claude 测试\\claude.exe";
+  const args = ["--setting-sources", "", "--settings", "C:\\a b\\", "--resume", "abcd", '"already quoted"'];
+  for (const tail of ["plain", "引号 \"你好\" 🚀\n", "path with spaces\\\\", "\t\\\\\"", "\"enclosed x\""]) {
+    const base = argsToCommandLine(executable, [...args, "x" + tail]).length;
+    const exact = "x".repeat(32_767 - base) + tail;
+    assert.equal(argsToCommandLine(executable, [...args, exact]).length, 32_766);
+    assert.equal(windowsPtyNeedsPaste(executable, args, exact), false);
+    assert.equal(windowsPtyNeedsPaste(executable, args, "x" + exact), true);
+  }
+  assert.throws(() => windowsPtyNeedsPaste(executable, ["x".repeat(32_767)], "short"), /launch options exceed/);
+});
+
+const longPrompt = "## 工作目标\n" + '记录 🚀 "路径" C:\\a b\\\n'.repeat(6_000);
+
+for (const source of ["startup", "resume"] as const) test(`long Windows ${source} waits for the bridge, pastes once and requires an exact receipt`, async () => {
+  const workspace = mkdtempSync(path.join(os.tmpdir(), "loopforge-long-start-"));
+  // The resume example exceeds the limit only after argument escaping.
+  const prompt = source === "startup" ? longPrompt : 'x"'.repeat(12_000) + "\n";
+  let notifySpawn!: (args: Parameters<PtyFactory>) => void;
+  const spawned = new Promise<Parameters<PtyFactory>>((resolve) => { notifySpawn = resolve; });
+  let submitted!: () => void;
+  const enter = new Promise<void>((resolve) => { submitted = resolve; });
+  const pty = new HookPty((data) => { if (data === "\r") submitted(); });
+  const driver = new ClaudeCodeDriver({ executable: "claude.exe", platform: "win32", lifecycleTimeoutMs: 2000,
+    ptyFactory: (...args) => { notifySpawn(args); return pty; }, stopProcessTree: async () => pty.kill() });
+  const sessionId = "native-1";
+  const started = driver.startInvocation({
+    workspace, prompt, metadata: { contextMode: source === "startup" ? "fresh_invocation" : "same_invocation", contextReason: "test" },
+    ...(source === "resume" ? { resumeSessionId: sessionId } : {}),
+    env: { CLAUDE_CONFIG_DIR: workspace },
+    bridge: { serverName: "loopforge-adapter", command: process.execPath, args: [], env: {} },
+  });
+  const beforeReady = <T>(step: Promise<T>) =>
+    Promise.race([step, started.then(() => assert.fail("ready before confirmed paste"))]);
+  try {
+    const [, args, options] = await beforeReady(spawned);
+    assert.equal(args.includes("--resume"), source === "resume");
+    assert.ok(args.join(" ").length < 32_766);
+    assert.ok(!args.includes(prompt));
+    const endpoint = { address: options.env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: options.env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
+    const event = (hook_event_name: string, rest: Partial<ClaudeHookInput> = {}) => callClaudeLifecycleHook(endpoint,
+      { hook_event_name, session_id: sessionId, cwd: workspace, ...rest });
+    const config = args.find((arg) => arg.startsWith("--mcp-config="))!.slice("--mcp-config=".length);
+    const bridge = JSON.parse(readFileSync(config, "utf8")).mcpServers["loopforge-adapter"].env;
+    const waiting = event("SessionStart", { source });
+    assert.equal((await event("UserPromptSubmit", { promptHash: claudePromptHash(prompt) })).decision, "block");
+    assert.deepEqual(pty.writes, []);
+    const client = createConnection(bridge.LOOPFORGE_LIST_ENDPOINT as string);
+    const closed = once(client, "close");
+    client.end(JSON.stringify({ listToken: bridge.LOOPFORGE_LIST_TOKEN }) + "\n");
+    await closed;
+    assert.ok((await waiting).hookSpecificOutput);
+    await beforeReady(enter);
+    assert.deepEqual(pty.writes, [`\x1b[200~${prompt}\x1b[201~`, "\r"]);
+    assert.match(JSON.stringify(await event("PreToolUse", { tool_name: "Read" })), /deny/);
+    const submittedText = `\n\n<pasted_content id="39e6">\n${prompt}</pasted_content id="39e6">\n`;
+    assert.deepEqual(await event("UserPromptSubmit", { promptHash: claudeSubmittedPromptHash(submittedText) }), {});
+    const handle = await started;
+    assert.equal(handle.sessionId, sessionId);
+    assert.equal(pty.writes.length, 2);
+    const compact = await event("SessionStart", { source: "compact" });
+    assert.ok((compact.hookSpecificOutput as { additionalContext: string }).additionalContext.endsWith(prompt));
+    await driver.stopInvocation(handle, "terminal");
+    assert.equal(existsSync(config), false);
+  } finally {
+    pty.kill();
+    await started.catch(() => undefined);
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+for (const fault of ["wrong hash", "missing receipt", "exit", "delimiter"] as const) test(`long Windows paste fails closed on ${fault}`, async () => {
+  const workspace = mkdtempSync(path.join(os.tmpdir(), "loopforge-long-failure-"));
+  let endpoint!: ClaudeHookEndpoint;
+  let settings = "";
+  const event = (hook_event_name: string, rest: Partial<ClaudeHookInput> = {}) => callClaudeLifecycleHook(endpoint,
+    { hook_event_name, session_id: "native", cwd: workspace, ...rest });
+  const pty = new HookPty((data) => {
+    if (data === "\r") return;
+    if (fault === "exit") pty.kill();
+    if (fault === "wrong hash") void event("UserPromptSubmit", { promptHash: claudePromptHash(longPrompt + "\n") });
+  });
+  let starts = 0;
+  const driver = new ClaudeCodeDriver({
+    executable: "claude.exe", platform: "win32", lifecycleTimeoutMs: 500,
+    ptyFactory: (_file, args, options) => {
+      starts++;
+      settings = args[args.indexOf("--settings") + 1]!;
+      endpoint = { address: options.env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: options.env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
+      setImmediate(() => { void event("SessionStart", { source: "startup" }); });
+      return pty;
+    }, stopProcessTree: async () => pty.kill(),
+  });
+  try {
+    const prompt = fault === "delimiter" ? longPrompt + "\x1b[201~" : longPrompt;
+    const expected = {
+      "wrong hash": /does not match/, "missing receipt": /delivery confirmation timed out/,
+      exit: /exited before prompt delivery/, delimiter: /paste delimiter/,
+    };
+    await assert.rejects(driver.startInvocation({ workspace, prompt, env: { CLAUDE_CONFIG_DIR: workspace },
+      metadata: { contextMode: "fresh_invocation", contextReason: "test" } }), expected[fault]);
+    assert.equal(starts, 1);
+    assert.equal(pty.writes.filter((input) => input.startsWith("\x1b[200~")).length, fault === "delimiter" ? 0 : 1);
+    assert.equal(pty.writes.includes("\r"), fault === "missing receipt");
+    assert.equal(existsSync(settings), false);
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
+});
 
 test("native turn end is observable without declaring completion, clearing tools or trusting stale/child events", async () => {
   const workspace = mkdtempSync(path.join(os.tmpdir(), "loopforge-turn-end-"));
@@ -245,8 +362,9 @@ for (const change of ["unchanged", "edited", "deleted"] as const) test(`fixed ba
   }
 });
 
-test("missing clear acknowledgement kills the old process before delivering a replacement prompt", async () => {
+for (const mode of ["short", "long"] as const) test(`missing clear acknowledgement kills the old process before delivering a ${mode} replacement prompt`, async () => {
   const workspace = mkdtempSync(path.join(os.tmpdir(), "loopforge-warm-timeout-"));
+  const prompt = mode === "long" ? longPrompt : "replacement-private";
   const processes: HookPty[] = [];
   const order: string[] = [];
   const driver = new ClaudeCodeDriver({
@@ -254,23 +372,30 @@ test("missing clear acknowledgement kills the old process before delivering a re
     ptyFactory: ((_file, args, options) => {
       const index = processes.length;
       order.push(`start-${index}`);
-      const pty = new HookPty(() => {});
-      processes.push(pty);
       const endpoint = { address: options.env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: options.env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
+      const paste = index > 0 && mode === "long";
+      const submit = (text: string) => callClaudeLifecycleHook(endpoint, {
+        hook_event_name: "UserPromptSubmit", session_id: `session-${index}`, cwd: workspace, promptHash: claudePromptHash(text),
+      });
+      const pty = new HookPty((data) => {
+        if (paste && data === "\r") void submit(pty.writes[0]!.slice(6, -6));
+      });
+      processes.push(pty);
       setImmediate(() => { void (async () => {
         await callClaudeLifecycleHook(endpoint, { hook_event_name: "SessionStart", source: "startup", session_id: `session-${index}`, cwd: workspace });
-        await callClaudeLifecycleHook(endpoint, { hook_event_name: "UserPromptSubmit", session_id: `session-${index}`, cwd: workspace, promptHash: claudePromptHash(args.at(-1)!) });
+        if (!paste) await submit(args.at(-1)!);
       })(); });
-      if (index > 0) assert.equal(args.at(-1), "replacement-private");
+      if (index > 0) assert.equal(args.includes(prompt), !paste);
       return pty;
     }) as PtyFactory,
     stopProcessTree: async () => { order.push("kill-old"); processes.at(-1)!.kill(); },
   });
   try {
     const first = await driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace });
-    const replacement = await driver.replaceInvocation(first, { prompt: "replacement-private", metadata: { contextMode: "fresh_invocation", contextReason: "next_round" }, workspace });
+    const replacement = await driver.replaceInvocation(first, { prompt, metadata: { contextMode: "fresh_invocation", contextReason: "next_round" }, workspace });
     assert.deepEqual(order, ["start-0", "kill-old", "start-1"]);
-    assert.ok(!processes[0]!.writes.some((data) => data.includes("replacement-private")));
+    assert.ok(!processes[0]!.writes.some((data) => data.includes(prompt)));
+    assert.deepEqual(processes[1]!.writes, mode === "long" ? [`\x1b[200~${prompt}\x1b[201~`, "\r"] : []);
     await driver.stopInvocation(replacement, "terminal");
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });

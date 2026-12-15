@@ -59,6 +59,21 @@ export class LoopForgeMcpBridge {
     return tools.filter((tool) => !isSupervisorOwnedTool(tool.name));
   }
 
+  /** Supervisor-only compensation for a prompt which never reached a host.
+   * Older servers may silently ignore unknown fields. Never send them an
+   * unconditional pause, even after a read-only check of the handle. */
+  async pauseFailedDelivery(metadata: Record<string, unknown>): Promise<boolean> {
+    const { submissionHandle, sessionId } = metadata;
+    if (metadata.ok !== true || !isHandle(submissionHandle) || submissionHandle.sessionId !== sessionId) return false;
+    const pause = (await this.client.listTools()).find(tool => tool.name === "loopforge_pause");
+    const schema = pause?.inputSchema;
+    if (!schema || typeof schema !== "object" || !("properties" in schema) ||
+        !schema.properties || typeof schema.properties !== "object" ||
+        !Object.hasOwn(schema.properties, "submissionHandle")) return false;
+    const reply = singleObject(await this.client.callTool("loopforge_pause", { sessionId, submissionHandle }));
+    return reply?.ok === true && reply.sessionId === sessionId && reply.status === "paused";
+  }
+
   /** Plain resume re-delivers an existing prompt after compression. Check the
    * live handle before entering that lifecycle path and again on the reply. */
   async redeliverEffect(loopId: string, expected: Handle): Promise<string> {

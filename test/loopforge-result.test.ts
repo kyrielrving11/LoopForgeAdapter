@@ -71,6 +71,18 @@ test("keeps errors and terminal results distinct", () => {
   assert.equal(classifyLoopForgeNextResult({ content: [{ type: "text", text: JSON.stringify({ ok: true, stopReason: "completed" }) }] }).kind, "terminal");
 });
 
+test("a structured resume refusal never becomes a successful terminal handoff", () => {
+  for (const payload of [
+    { ok: true, submissionError: { code: "lease_conflict" }, prompt: null },
+    { ok: false, error: { code: "lease_conflict" } },
+  ]) {
+    const response = { content: [{ type: "text", text: JSON.stringify(payload) }] };
+    const classified = classifyLoopForgeNextResult(response);
+    assert.equal(classified.kind, "error");
+    assert.equal(classified.code, "lease_conflict");
+  }
+});
+
 test("only supervisor-owned lifecycle tools are filtered", () => {
   assert.equal(isSupervisorOwnedTool("loopforge_start"), true);
   assert.equal(isSupervisorOwnedTool("loopforge_resume"), true);

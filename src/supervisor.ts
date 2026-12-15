@@ -191,6 +191,12 @@ export class LoopForgeSupervisor {
         throw new Error("A Claude session ID can only be resumed with loopforge_resume");
       }
       const invocationLost = tool === "loopforge_resume" && args.invocationLost === true;
+      if (this.resumeSessionId !== undefined && !this.resumeSessionId.trim()) {
+        throw new Error("A Claude session ID must not be empty");
+      }
+      if (invocationLost && this.resumeSessionId !== undefined) {
+        throw new Error("Cannot declare invocationLost while resuming a Claude session");
+      }
       this.audit({
         type: "loopforge_request", tool, invocationLost,
         claudeResumeUsed: false,
@@ -198,6 +204,9 @@ export class LoopForgeSupervisor {
       });
       const result = await this.loopforge.callTool(tool, args);
       const classification = classifyLoopForgePromptResult(result);
+      if (classification.kind === "error" && classification.code === "lease_conflict") {
+        throw new Error("LoopForge lease conflict. Check the active process before retrying. No host was started.");
+      }
       if (classification.kind === "terminal") {
         this.onTerminalResult?.(result);
         return undefined;
@@ -205,34 +214,47 @@ export class LoopForgeSupervisor {
       if (classification.kind !== "prompt") {
         throw new Error(`LoopForge ${tool} did not return a held prompt (${classification.kind})`);
       }
-      const continuingMode = classification.metadata.contextMode === "same_invocation" ||
-        classification.metadata.contextMode === "same_round_retry";
-      if (tool === "loopforge_resume" && continuingMode && this.resumeSessionId === undefined && args.invocationLost !== true) {
-        throw new Error("A continued LoopForge prompt needs the existing Claude session via --claude-session-id, or invocationLost: true");
-      }
-      if (tool === "loopforge_resume" && this.resumeSessionId !== undefined && args.invocationLost === true) {
-        throw new Error("Cannot declare invocationLost while resuming a Claude session");
-      }
-      if (this.resumeSessionId && classification.metadata.contextMode === "fresh_invocation") {
-        throw new Error("Cannot resume a Claude transcript for a fresh_invocation prompt; omit --claude-session-id and let LoopForge start a clean session");
-      }
-      const control = await this.openControl();
       try {
-        const invocation = await this.host.startInvocation(this.inputFor(
-          classification.prompt, classification.metadata, control, this.resumeSessionId,
-        ));
-        this.active = invocation;
-        this.activeControl = control.server;
-        this.activeControlEndpoint = control.endpoint;
-        this.activeSessionId = this.sessionIdFrom(classification.metadata);
-        this.activeLoopId = this.loopIdFrom(classification.metadata);
+        const fresh = classification.metadata.contextMode === "fresh_invocation";
+        if (tool === "loopforge_resume" && !fresh && this.resumeSessionId === undefined) {
+          throw new Error("A continued LoopForge prompt needs the existing Claude session via --claude-session-id, or invocationLost: true");
+        }
+        if (this.resumeSessionId && fresh) {
+          throw new Error("Cannot resume a Claude transcript for a fresh_invocation prompt; omit --claude-session-id and let LoopForge start a clean session");
+        }
+        const invocation = await this.startHost(classification.prompt, classification.metadata, this.resumeSessionId);
         this.auditPrompt(tool, classification.metadata, classification.prompt, invocationLost);
         return invocation;
       } catch (error) {
-        await control.server.close();
-        throw error;
+        return this.failDelivery(classification.metadata, error);
       }
     });
+  }
+
+  private async startHost(prompt: string, metadata: Record<string, unknown>, resumeSessionId?: string): Promise<InvocationHandle> {
+    const control = await this.openControl();
+    try {
+      const invocation = await this.host.startInvocation(this.inputFor(prompt, metadata, control, resumeSessionId));
+      this.active = invocation;
+      this.activeControl = control.server;
+      this.activeControlEndpoint = control.endpoint;
+      this.activeSessionId = this.sessionIdFrom(metadata);
+      this.activeLoopId = this.loopIdFrom(metadata);
+      return invocation;
+    } catch (error) {
+      await control.server.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async failDelivery(metadata: Record<string, unknown>, cause: unknown): Promise<never> {
+    const paused = await this.bridge.pauseFailedDelivery(metadata).catch(() => false);
+    const loopId = this.loopIdFrom(metadata);
+    const state = paused
+      ? "LoopForge paused the undelivered prompt. Use resume to retry."
+      : "Pause unconfirmed. Check LoopForge status before retrying.";
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`${detail}. Host delivery failed${loopId ? ` for loop ${loopId}` : ""}. ${state}`, { cause });
   }
 
   private async ensureAutomaticCapabilities(): Promise<void> {
@@ -314,24 +336,23 @@ export class LoopForgeSupervisor {
             return { kind: "handoff", previousInvocationId: current.invocationId,
               replacementInvocationId: replacement.invocationId, result: decision.result };
           } catch (error) {
-            await this.activeControl.close();
+            await this.host.stopInvocation(current, "adapter_error").catch(() => undefined);
+            this.active = undefined;
+            await this.activeControl.close().catch(() => undefined);
             this.activeControl = undefined;
             this.activeControlEndpoint = undefined;
-            throw error;
+            this.activeSessionId = this.activeLoopId = undefined;
+            return this.failDelivery(decision.classification.metadata, error);
           }
         }
         await this.host.stopInvocation(current, "fresh_invocation");
         this.active = undefined;
         await this.activeControl?.close();
         this.activeControl = undefined;
-        const control = await this.openControl();
+        this.activeControlEndpoint = undefined;
+        this.activeSessionId = this.activeLoopId = undefined;
         try {
-          const replacement = await this.host.startInvocation(this.inputFor(decision.classification.prompt, decision.classification.metadata, control));
-          this.active = replacement;
-          this.activeControl = control.server;
-          this.activeControlEndpoint = control.endpoint;
-          this.activeSessionId = this.sessionIdFrom(decision.classification.metadata);
-          this.activeLoopId = this.loopIdFrom(decision.classification.metadata);
+          const replacement = await this.startHost(decision.classification.prompt, decision.classification.metadata);
           return {
             kind: "handoff",
             previousInvocationId: current.invocationId,
@@ -339,8 +360,7 @@ export class LoopForgeSupervisor {
             result: decision.result,
           };
         } catch (error) {
-          await control.server.close();
-          throw error;
+          return this.failDelivery(decision.classification.metadata, error);
         }
       }
     }

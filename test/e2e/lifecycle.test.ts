@@ -328,6 +328,130 @@ test("real LoopForge pause and resume redeliver the same held round", { skip: li
   }
 });
 
+test("a refused transcript leaves a paused Dream recoverable without a round or workspace change", { skip: lifecycleE2eSkip }, async () => {
+  const project = workspace();
+  const loopId = randomUUID();
+  const first = client(project);
+  const second = client(project);
+  const third = client(project);
+  const host = new ScriptedHost();
+  const initial = new LoopForgeSupervisor({ host, loopforge: first, workspace: project });
+  const retryHost = new ScriptedHost();
+  const retry = new LoopForgeSupervisor({ host: retryHost, loopforge: third, workspace: project });
+  try {
+    const original = await initial.start({ loopId, task: "Keep existing work." });
+    assert.ok(original);
+    await initial.handleAgentToolCall("loopforge_dream", {
+      submissionHandle: submissionHandle(host), delivery: "effect",
+      memory_patch: { upsert: [{ id: "order", text: "Retain stable ordering." }] },
+    });
+    writeFileSync(path.join(project, "marker"), "before pause");
+    await initial.pause();
+    await first.close();
+    const blockedHost = new ScriptedHost();
+    const blocked = new LoopForgeSupervisor({
+      host: blockedHost, loopforge: second, workspace: project, resumeSessionId: original.sessionId,
+    });
+    await assert.rejects(blocked.resume({ loopId }), /Cannot resume a Claude transcript.*paused the undelivered prompt/);
+    assert.equal(blockedHost.starts.length, 0);
+    await second.close();
+    const state = await inspect(project, loopId);
+    assert.equal(state.session.entry.loop_lineage.status, "paused");
+    assert.equal(state.session.entry.loop_lineage.round_snapshot.attempt, 1);
+    assert.deepEqual(state.rounds, []);
+    await retry.resume({ loopId, invocationLost: true });
+    assert.match(retryHost.starts[0]!.prompt, /Retain stable ordering/);
+    assert.equal(retryHost.starts[0]!.metadata.round, 1);
+    assert.equal(readFileSync(path.join(project, "marker"), "utf8"), "before pause");
+  } finally {
+    await initial.stop().catch(() => undefined);
+    await retry.pause().catch(() => undefined);
+    await Promise.all([first.close(), second.close(), third.close()]);
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  }
+});
+
+test("a late startup error cannot pause a newer live transaction in real MCP", { skip: lifecycleE2eSkip }, async () => {
+  const project = workspace();
+  const loopId = randomUUID();
+  const core = client(project);
+  const competing = client(project);
+  let revised: unknown;
+  class DelayedFailure extends ScriptedHost {
+    async startInvocation(input: InvocationInput): Promise<InvocationHandle> {
+      // Another caller using the same client revises the held transaction
+      // while the host is still waiting for delivery confirmation.
+      const revision = await core.callTool("loopforge_dream", {
+        submissionHandle: input.metadata.submissionHandle, delivery: "effect",
+        memory_patch: { upsert: [{ id: "later", text: "A later update." }] },
+      });
+      revised = JSON.parse(revision.content![0]!.text!).submissionHandle;
+      assert.ok(revised);
+      assert.notDeepEqual(revised, input.metadata.submissionHandle);
+      throw new Error("Late confirmation failure");
+    }
+  }
+  const supervisor = new LoopForgeSupervisor({ host: new DelayedFailure(), loopforge: core, workspace: project });
+  try {
+    await assert.rejects(supervisor.start({ loopId, task: "Do not undo concurrent work." }),
+      /Late confirmation failure.*Pause unconfirmed/);
+    const otherHost = new ScriptedHost();
+    const other = new LoopForgeSupervisor({ host: otherHost, loopforge: competing, workspace: project });
+    await assert.rejects(other.resume({ loopId, invocationLost: true }), /lease conflict/);
+    assert.equal(otherHost.starts.length, 0);
+    const conflict = await competing.callTool("loopforge_resume", { loopId, invocationLost: true });
+    assert.equal(conflict.isError, true, conflict.content?.at(-1)?.text ?? "Missing conflict result");
+    assert.equal(JSON.parse(conflict.content![0]!.text!).error.code, "lease_conflict");
+    const status = await core.callTool("loopforge_status", { loopId, view: "handle" });
+    const current = JSON.parse(status.content![0]!.text!);
+    assert.equal(current.status, "running");
+    assert.deepEqual(current.submissionHandle, revised);
+    assert.deepEqual((await inspect(project, loopId)).rounds, []);
+    const finish = await core.callTool("loopforge_next", { submissionHandle: revised,
+      evaluation: { outcome: "success", should_continue: false, memory_patch: {} } });
+    assert.equal(JSON.parse(finish.content![0]!.text!).stopReason, "completed");
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1]);
+  } finally {
+    await supervisor.stop().catch(() => undefined);
+    await Promise.all([core.close(), competing.close()]);
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  }
+});
+
+test("failed fresh host delivery pauses the new attempt and never re-submits the committed round", { skip: lifecycleE2eSkip }, async () => {
+  const project = workspace();
+  const loopId = randomUUID();
+  const first = client(project);
+  const second = client(project);
+  class FailingHost extends ScriptedHost {
+    async replaceInvocation(): Promise<InvocationHandle> { throw new Error("Session confirmation timed out"); }
+  }
+  const host = new FailingHost();
+  const initial = new LoopForgeSupervisor({ host, loopforge: first, workspace: project });
+  const replacement = new ScriptedHost();
+  const retry = new LoopForgeSupervisor({ host: replacement, loopforge: second, workspace: project });
+  try {
+    await initial.start({ loopId, task: "Verify delivery." });
+    await assert.rejects(initial.handleAgentToolCall("loopforge_next", {
+      submissionHandle: submissionHandle(host),
+      evaluation: { outcome: "partial", should_continue: true, next_context: "fresh_invocation", memory_patch: {} },
+    }), /Session confirmation timed out.*paused the undelivered prompt/);
+    assert.equal(initial.activeInvocation, undefined);
+    await first.close();
+    const state = await inspect(project, loopId);
+    assert.equal(state.session.entry.loop_lineage.status, "paused");
+    assert.deepEqual(state.rounds, [1]);
+    await retry.resume({ loopId, invocationLost: true });
+    assert.equal(replacement.starts[0]!.metadata.round, 2);
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1]);
+  } finally {
+    await initial.stop().catch(() => undefined);
+    await retry.pause().catch(() => undefined);
+    await Promise.all([first.close(), second.close()]);
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  }
+});
+
 test("resume reconciles a committed round when its MCP response is lost", { skip: lifecycleE2eSkip }, async () => {
   const project = workspace();
   const loopId = randomUUID();
