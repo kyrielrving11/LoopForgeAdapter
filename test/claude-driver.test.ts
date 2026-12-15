@@ -4,6 +4,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { ClaudeCodeDriver, type PtyFactory, type PtyProcess } from "../src/hosts/claude.js";
+import { createConnection } from "node:net";
+import { once } from "node:events";
 import { callClaudeLifecycleHook, claudePromptHash, type ClaudeHookEndpoint } from "../src/hosts/claude-lifecycle.js";
 
 class FakePty implements PtyProcess {
@@ -152,22 +154,67 @@ test("Claude missing exit confirmation never authorizes replacement or fabricate
   assert.equal(events.filter((event) => event.type === "exited").length, 1);
 }));
 
-test("Claude merges the private bridge without dropping external MCP configuration", async () => fixture(async (directory) => {
+test("Claude keeps external MCP and waits for this runtime's private tool list before confirming input", async () => fixture(async (directory) => {
   const base = path.join(directory, "mcp.json");
   writeFileSync(base, JSON.stringify({ mcpServers: { external: { command: "external" } } }));
   const pty = new FakePty();
   let configPath = "";
+  let endpoint!: ClaudeHookEndpoint;
+  let spawned!: () => void;
+  const spawnReady = new Promise<void>((resolve) => { spawned = resolve; });
   const driver = new ClaudeCodeDriver({ executable: "claude", ptyFactory: (_file, args, options) => {
     configPath = args.find((arg) => arg.startsWith("--mcp-config="))!.slice("--mcp-config=".length);
-    startup(options, directory, args.at(-1)!); return pty;
+    endpoint = { address: options.env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: options.env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
+    spawned();
+    return pty;
   }, stopProcessTree: async () => pty.kill() });
-  const handle = await driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace: directory, mcpConfigPath: base,
+  const starting = driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace: directory, mcpConfigPath: base,
     bridge: { serverName: "loopforge-adapter", command: process.execPath, args: ["bridge"], env: { PRIVATE_ENDPOINT: "local" } } });
-  const config = JSON.parse(readFileSync(configPath, "utf8"));
-  assert.equal(config.mcpServers.external.command, "external");
-  assert.equal(config.mcpServers["loopforge-adapter"].command, process.execPath);
-  await driver.stopInvocation(handle, "terminal");
-  assert.throws(() => readFileSync(configPath, "utf8"));
+  void starting.catch(() => undefined);
+  try {
+    await Promise.race([spawnReady, starting.then(() => assert.fail("startup confirmed before publication"))]);
+    const config = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.equal(config.mcpServers.external.command, "external");
+    assert.equal(config.mcpServers.external.env, undefined);
+    const bridge = config.mcpServers["loopforge-adapter"];
+    assert.equal(bridge.command, process.execPath);
+    const token = bridge.env.LOOPFORGE_LIST_TOKEN;
+    assert.notEqual(token, endpoint.token);
+    const notify = async (listToken: string) => {
+      const client = createConnection(bridge.env.LOOPFORGE_LIST_ENDPOINT as string);
+      const closed = once(client, "close");
+      client.end(JSON.stringify({ listToken }) + "\n");
+      await closed;
+    };
+    const event = { session_id: "native", cwd: directory };
+    const session = callClaudeLifecycleHook(endpoint, { ...event, hook_event_name: "SessionStart", source: "startup" });
+    await notify("stale-token");
+    const blocked = await callClaudeLifecycleHook(endpoint, { ...event, hook_event_name: "PreToolUse", tool_name: "Read" });
+    assert.equal((blocked.hookSpecificOutput as Record<string, unknown>).permissionDecision, "deny");
+    const submit = { ...event, hook_event_name: "UserPromptSubmit", promptHash: claudePromptHash("first") };
+    assert.equal((await callClaudeLifecycleHook(endpoint, submit)).decision, "block");
+    await notify(token);
+    assert.ok((await session).hookSpecificOutput);
+    assert.deepEqual(await callClaudeLifecycleHook(endpoint, submit), {});
+    await driver.stopInvocation(await starting, "terminal");
+    assert.throws(() => readFileSync(configPath, "utf8"));
+  } finally { pty.kill(); }
+}));
+
+test("Claude never confirms a resume with an unpublished bridge list and cleans the host", async () => fixture(async (directory) => {
+  const pty = new FakePty();
+  let pending!: Promise<unknown>;
+  const driver = new ClaudeCodeDriver({ executable: "claude", lifecycleTimeoutMs: 150, ptyFactory: (_file, _args, options) => {
+    const endpoint = { address: options.env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: options.env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
+    pending = callClaudeLifecycleHook(endpoint, { hook_event_name: "SessionStart", source: "resume", session_id: "old", cwd: directory }).catch(() => null);
+    return pty;
+  }, stopProcessTree: async () => pty.kill() });
+  await assert.rejects(driver.startInvocation({ workspace: directory, resumeSessionId: "old", prompt: "resume",
+    metadata: { contextMode: "same_invocation", contextReason: "test" },
+    bridge: { serverName: "loopforge-adapter", command: process.execPath, args: ["bridge"], env: {} } }), /resume session confirmation timed out/);
+  assert.equal(await pending, null);
+  assert.equal(pty.destroyed, true);
+  assert.deepEqual(pty.writes, []);
 }));
 
 test("Claude capability probe requires lifecycle configuration flags in both modes", async () => {

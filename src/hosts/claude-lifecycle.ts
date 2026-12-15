@@ -41,10 +41,24 @@ export function claudeSubmittedPromptHash(prompt: string): string {
 export class ClaudeLifecycleServer {
   private readonly address = localEndpoint("claude");
   private readonly token = randomUUID();
+  // Separate one-way credential: the stdio bridge cannot issue lifecycle hooks.
+  private readonly listToken = randomUUID();
+  private finishList!: (sent: boolean) => void;
+  private readonly listSent = new Promise<boolean>((resolve) => { this.finishList = resolve; });
   private readonly sockets = new Set<net.Socket>();
   private server: net.Server | undefined;
 
-  async listen(handler: (input: ClaudeHookInput) => Record<string, unknown>): Promise<ClaudeHookEndpoint> {
+  bridgeEnvironment(): NodeJS.ProcessEnv {
+    return { LOOPFORGE_LIST_ENDPOINT: this.address, LOOPFORGE_LIST_TOKEN: this.listToken };
+  }
+
+  async waitForToolList(): Promise<boolean> {
+    // Fail before the hook client's 5s socket timeout. Elapsed time never establishes readiness.
+    const timer = setTimeout(() => this.finishList(false), 4000);
+    try { return await this.listSent; } finally { clearTimeout(timer); }
+  }
+
+  async listen(handler: (input: ClaudeHookInput) => Record<string, unknown> | Promise<Record<string, unknown>>): Promise<ClaudeHookEndpoint> {
     const server = net.createServer((socket) => {
       this.sockets.add(socket);
       socket.once("close", () => this.sockets.delete(socket));
@@ -52,21 +66,29 @@ export class ClaudeLifecycleServer {
       socket.setTimeout(5000, () => socket.destroy());
       let buffer = "";
       socket.setEncoding("utf8");
-      socket.on("data", (chunk: string) => {
+      const receive = async (chunk: string) => {
         buffer += chunk;
         if (buffer.length > 16384) { socket.destroy(); return; }
         if (!buffer.includes("\n")) return;
+        socket.off("data", receive);
         try {
-          const message = JSON.parse(buffer.slice(0, buffer.indexOf("\n"))) as { token?: unknown; input?: ClaudeHookInput };
+          const message = JSON.parse(buffer.slice(0, buffer.indexOf("\n"))) as { listToken?: unknown; token?: unknown; input?: ClaudeHookInput };
+          if (message.listToken === this.listToken) {
+            this.finishList(true);
+            socket.end();
+            return;
+          }
           const input = message.input;
           if (message.token !== this.token || !input || typeof input.session_id !== "string" ||
             typeof input.hook_event_name !== "string" || typeof input.cwd !== "string") {
             socket.destroy();
             return;
           }
-          socket.end(`${JSON.stringify(handler(input))}\n`);
+          const response = await handler(input);
+          if (!socket.destroyed) socket.end(`${JSON.stringify(response)}\n`);
         } catch { socket.destroy(); }
-      });
+      };
+      socket.on("data", receive);
     });
     this.server = server;
     await new Promise<void>((resolve, reject) => {
@@ -77,6 +99,7 @@ export class ClaudeLifecycleServer {
   }
 
   async close(): Promise<void> {
+    this.finishList(false);
     for (const socket of this.sockets) socket.destroy();
     const server = this.server;
     this.server = undefined;

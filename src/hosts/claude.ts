@@ -5,10 +5,12 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { ClaudeLifecycleServer } from "./claude-lifecycle.js";
 import { ClaudeRuntime } from "./claude-runtime.js";
 import { stopLinuxProcessGroup } from "./linux-process-group.js";
 import { captureFixedCapabilities } from "./fixed-capabilities.js";
 import type {
+  HeldPrompt,
   HostCapabilities,
   HostDriver,
   InvocationBridgeConfig,
@@ -239,8 +241,11 @@ export class ClaudeCodeDriver implements HostDriver {
 
     if (this.runtime) throw new Error("A Claude runtime is already active");
     const bridgeServerName = input.bridge?.serverName ?? this.bridgeServerName;
-    const preparedMcp = prepareMcpConfig(input.mcpConfigPath, input.bridge, bridgeServerName);
+    const lifecycle = new ClaudeLifecycleServer();
+    const bridge = input.bridge && { ...input.bridge, env: { ...input.bridge.env, ...lifecycle.bridgeEnvironment() } };
+    const preparedMcp = prepareMcpConfig(input.mcpConfigPath, bridge, bridgeServerName);
     const runtime = new ClaudeRuntime({
+      lifecycle,
       executable: this.executable, platform: this.platform, ptyFactory: this.ptyFactory,
       stopProcessTree: this.stopTree, timeoutMs: this.lifecycleTimeoutMs,
       mcpConfigPath: preparedMcp.path, bridgeServerName,
@@ -257,7 +262,7 @@ export class ClaudeCodeDriver implements HostDriver {
     return this.runtime.beginToolCall(name, admission);
   }
 
-  updatePrompt(handle: InvocationHandle, prompt: string): void {
+  updatePrompt(handle: InvocationHandle, prompt: HeldPrompt): void {
     if (!this.runtime?.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
     this.runtime.updatePrompt(handle, prompt);
   }

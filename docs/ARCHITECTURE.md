@@ -57,7 +57,9 @@ MCP configuration. They do not pass through the LoopForge client.
 | --- | --- |
 | `same_invocation` (L1) | Deliver the exact `loopforge_next` result to the current native session |
 | `same_round_retry` (L0) | Deliver the exact result to the current native session |
-| `fresh_invocation` (L2) | Withhold the result from the old invocation and start a clean native session |
+| New `fresh_invocation` boundary (L2) | Withhold the result from the old invocation and start a clean native session |
+| Held L2 prompt redelivery | Refresh the same session when the session and round still match and no submission receipt is present |
+| Applied Dream with effect-only delivery | Forward the receipt and invalidate the previous compact-recovery prompt |
 | Terminal result | Stop the host and print the result for the operator |
 | Error or invalid envelope | Deliver the original result; do not invent a context transition |
 
@@ -122,6 +124,14 @@ configuration, skill links and optional fixed-capability snapshots are removed
 during normal shutdown. Abrupt termination may leave
 temporary files. Claude and external services retain their own storage
 behavior; the adapter does not copy or replay their transcripts.
+
+An effect-only Dream replaces the volatile prompt with a deferred read.
+On the first subsequent compact hook, the supervisor checks the active
+invocation and the live handle via `loopforge_status(view="handle")`. It
+requests plain `loopforge_resume(loopId)` and verifies the returned handle
+again. The hook restores only the prompt body after confirming the native
+session is still current. A later full prompt supersedes the deferred read.
+No separate memory store or transcript reconstruction is involved.
 
 After adapter process loss, the CLI resumes by `loopId`, with
 `invocationLost: true` unless a native Claude session ID is supplied. With

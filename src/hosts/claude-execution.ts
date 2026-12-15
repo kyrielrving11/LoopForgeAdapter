@@ -62,6 +62,11 @@ export class ClaudeExecutionBoundary {
   }
 
   private observeBackgroundTask(event: ClaudeHookInput): void {
+    // A denied request describes intent only. Failure of a control call
+    // describes that call, not the lifecycle of the task it targeted.
+    if (event.hook_event_name === "PermissionDenied") return;
+    if (event.hook_event_name === "PostToolUseFailure" &&
+        (event.tool_name === "TaskStop" || event.tool_name === "TaskOutput")) return;
     const id = event.backgroundTaskId;
     if (!id) {
       // A background signal without a stable task identity cannot be retired
@@ -86,11 +91,27 @@ export class ClaudeExecutionBoundary {
       throw new Error("LoopForge tool call has no current main-Agent execution admission");
     }
     if (name === "loopforge_next" && (this.uncontained || this.backgroundTasks.size || this.agents.size || this.tools.size !== 1)) {
-      throw new Error("LoopForge submission blocked: foreground tools/subagents must finish and no uncontained background work may remain");
+      throw new Error(this.submissionBlockers());
     }
     this.admissions.delete(admission!);
     if (name === "loopforge_next") this.submitting = true;
     return () => { this.submitting = false; };
+  }
+
+  /** Report only current host observations. Never expose tool arguments,
+   *  admission tokens or arbitrary hook text, or infer that a task is stale. */
+  private submissionBlockers(): string {
+    const reasons: string[] = [];
+    const other = this.tools.size - 1;
+    if (other) reasons.push(`${other} other tool call${other === 1 ? "" : "s"} must finish`);
+    if (this.agents.size) reasons.push(`${this.agents.size} subagent${this.agents.size === 1 ? "" : "s"} must finish`);
+    if (this.backgroundTasks.size) {
+      const ids = [...this.backgroundTasks].filter(id => /^[A-Za-z0-9_-]{1,64}$/.test(id)).slice(0, 4);
+      const details = ids.length ? ` (${ids.join(", ")})` : "";
+      reasons.push(`No terminal event yet for ${this.backgroundTasks.size} background task${this.backgroundTasks.size === 1 ? "" : "s"}${details}`);
+    }
+    if (this.uncontained) reasons.push("A missing or duplicate execution identity left work uncontained");
+    return `Adapter blocked submission before delivery to LoopForge. ${reasons.join(". ")}.`;
   }
 
   canReplace(): boolean {

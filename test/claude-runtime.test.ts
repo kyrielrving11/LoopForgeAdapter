@@ -134,7 +134,7 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
-test("compact SessionStart restores the exact current LoopForge prompt without exposing transport metadata", async () => {
+test("compact SessionStart restores the current prompt and never replays pre-Dream text on refresh failure", async () => {
   const workspace = mkdtempSync(path.join(os.tmpdir(), "loopforge-compact-recovery-"));
   let endpoint!: ClaudeHookEndpoint;
   const event = (hook_event_name: string, session_id: string, rest: Partial<ClaudeHookInput> = {}) =>
@@ -160,6 +160,20 @@ test("compact SessionStart restores the exact current LoopForge prompt without e
     assert.ok(context.includes(prompt));
     assert.match(context, /exact current held prompt/);
     assert.ok(!context.includes("private-loop-id"));
+    let reads = 0;
+    driver.updatePrompt(invocation, async () => { reads++; return "current Dream revision"; });
+    assert.equal(reads, 0);
+    for (let i = 0; i < 2; i++) {
+      const reply = await event("SessionStart", "native", { source: "compact" });
+      const text = (reply.hookSpecificOutput as { additionalContext: string }).additionalContext;
+      assert.ok(text.endsWith("current Dream revision"));
+      assert.ok(!text.includes(prompt));
+    }
+    assert.equal(reads, 1);
+    driver.updatePrompt(invocation, async () => { throw new Error("changed"); });
+    const failed = await event("SessionStart", "native", { source: "compact" });
+    assert.equal(failed.continue, false);
+    assert.equal(failed.hookSpecificOutput, undefined);
   } finally {
     if (invocation) await driver.stopInvocation(invocation, "terminal").catch(() => undefined);
     rmSync(workspace, { recursive: true, force: true });

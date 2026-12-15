@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { ClaudeLifecycleServer } from "../src/hosts/claude-lifecycle.js";
 import { BridgeControlServer } from "../src/mcp/control.js";
 
 function readLine(lines: ReturnType<typeof createInterface>): Promise<string> {
@@ -12,6 +13,8 @@ function readLine(lines: ReturnType<typeof createInterface>): Promise<string> {
 }
 
 test("Claude-facing MCP bridge withholds a fresh boundary response", async () => {
+  const lifecycle = new ClaudeLifecycleServer();
+  await lifecycle.listen(() => ({}));
   const server = new BridgeControlServer();
   const endpoint = await server.listen(async (request) => {
     if (request.type === "list_tools") {
@@ -30,6 +33,7 @@ test("Claude-facing MCP bridge withholds a fresh boundary response", async () =>
   const child = spawn(process.execPath, [bridgePath], {
     env: {
       ...process.env,
+      ...lifecycle.bridgeEnvironment(),
       LOOPFORGE_ADAPTER_CONTROL_ENDPOINT: endpoint.address,
       LOOPFORGE_ADAPTER_CONTROL_TOKEN: endpoint.token,
     },
@@ -48,6 +52,7 @@ test("Claude-facing MCP bridge withholds a fresh boundary response", async () =>
     assert.match(initialized.result.instructions, /Adapter owns LoopForge lifecycle/);
     write({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
     assert.deepEqual(JSON.parse(await readLine(lines)).result.tools, [{ name: "loopforge_next" }]);
+    assert.equal(await lifecycle.waitForToolList(), true);
     write({ jsonrpc: "2.0", id: 3, method: "ping", params: {} });
     assert.deepEqual(JSON.parse(await readLine(lines)).result, {});
     write({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "loopforge_next", arguments: {} } });
@@ -58,11 +63,14 @@ test("Claude-facing MCP bridge withholds a fresh boundary response", async () =>
     lines.close();
     child.kill();
     await once(child, "close");
+    await lifecycle.close();
     await server.close();
   }
 });
 
-test("Claude-facing MCP bridge includes upstream LoopForge instructions", async () => {
+test("Claude-facing MCP bridge includes upstream instructions but never reports readiness for an empty list", async () => {
+  const lifecycle = new ClaudeLifecycleServer();
+  await lifecycle.listen(() => ({}));
   const server = new BridgeControlServer();
   const endpoint = await server.listen(async (request) => {
     if (request.type === "list_tools") {
@@ -74,6 +82,7 @@ test("Claude-facing MCP bridge includes upstream LoopForge instructions", async 
   const child = spawn(process.execPath, [bridgePath], {
     env: {
       ...process.env,
+      ...lifecycle.bridgeEnvironment(),
       LOOPFORGE_ADAPTER_CONTROL_ENDPOINT: endpoint.address,
       LOOPFORGE_ADAPTER_CONTROL_TOKEN: endpoint.token,
       LOOPFORGE_ADAPTER_INSTRUCTIONS: "Live guidance id g-test.",
@@ -87,10 +96,14 @@ test("Claude-facing MCP bridge includes upstream LoopForge instructions", async 
     write({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } });
     const initialized = JSON.parse(await readLine(lines));
     assert.match(initialized.result.instructions, /Live guidance id g-test/);
+    write({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+    assert.deepEqual(JSON.parse(await readLine(lines)).result.tools, []);
+    assert.equal(await lifecycle.waitForToolList(), false);
   } finally {
     lines.close();
     child.kill();
     await once(child, "close");
+    await lifecycle.close();
     await server.close();
   }
 });

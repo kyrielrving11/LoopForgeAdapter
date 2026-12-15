@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HostEvent, InvocationHandle, InvocationInput, InvocationStopReason } from "../host/contracts.js";
+import type { HeldPrompt, HostEvent, InvocationHandle, InvocationInput, InvocationStopReason } from "../host/contracts.js";
 import type { PtyFactory, PtyProcess, StopProcessTree } from "./claude.js";
 import { ClaudeLifecycleServer, claudePromptHash, type ClaudeHookInput } from "./claude-lifecycle.js";
 import { claudeIsolation, exposeClaudeSkills } from "./claude-isolation.js";
@@ -62,6 +62,7 @@ interface ExpectedPromptDelivery {
 }
 
 interface ClaudeRuntimeOptions {
+  lifecycle: ClaudeLifecycleServer;
   executable: string;
   platform: NodeJS.Platform;
   ptyFactory: PtyFactory;
@@ -80,14 +81,14 @@ function quoteCommand(value: string, platform: NodeJS.Platform): string {
 
 /** One host process, separate native Claude sessions, no conversation store. */
 export class ClaudeRuntime {
-  private readonly lifecycle = new ClaudeLifecycleServer();
+  private readonly lifecycle: ClaudeLifecycleServer;
   private readonly handles = new WeakSet<InvocationHandle>();
   private terminal: PtyProcess | undefined;
   private active: ClaudeInvocation | undefined;
   private expected: ExpectedSession | undefined;
   private delivery: ExpectedPromptDelivery | undefined;
   private workspace = "";
-  private activePrompt: string | undefined;
+  private activePrompt: HeldPrompt | undefined;
   private directory: string | undefined;
   private exited = false;
   private exitResolve!: () => void;
@@ -98,14 +99,14 @@ export class ClaudeRuntime {
   private fixedCapabilities: FixedCapabilityBackground | undefined;
   private resumeSessionId: string | undefined;
 
-  constructor(private readonly options: ClaudeRuntimeOptions) {}
+  constructor(private readonly options: ClaudeRuntimeOptions) { this.lifecycle = options.lifecycle; }
 
   owns(handle: InvocationHandle): boolean { return this.handles.has(handle); }
   isCurrent(handle: InvocationHandle): boolean { return handle === this.active; }
 
-  updatePrompt(handle: InvocationHandle, prompt: string): void {
+  updatePrompt(handle: InvocationHandle, prompt: HeldPrompt): void {
     if (!this.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
-    if (!prompt.trim()) throw new Error("Held LoopForge prompt must not be empty");
+    if (typeof prompt === "string" && !prompt.trim()) throw new Error("Held LoopForge prompt must not be empty");
     this.activePrompt = prompt;
   }
 
@@ -135,7 +136,20 @@ export class ClaudeRuntime {
     try {
       this.fixedCapabilities = captureFixedCapabilities(this.options.capabilityFiles);
       const isolation = claudeIsolation(this.workspace, input.env);
-      const endpoint = await this.lifecycle.listen((event) => this.hook(event));
+      const needsBridge = Boolean(input.bridge);
+      const endpoint = await this.lifecycle.listen(async (event) => {
+        // Claude starts local MCP servers concurrently with SessionStart. Wait for
+        // this process's own tools/list write, not just the upstream connection.
+        if (needsBridge && event.hook_event_name === "SessionStart" &&
+            (event.source === "startup" || event.source === "resume")) {
+          if (!await this.lifecycle.waitForToolList() || this.retiring || this.exited) {
+            const reason = "LoopForge MCP tool list was not published before Claude startup";
+            this.expected?.reject(new Error(reason));
+            return { continue: false, stopReason: reason };
+          }
+        }
+        return this.hook(event);
+      });
       this.directory = mkdtempSync(path.join(os.tmpdir(), "loopforge-claude-runtime-"));
       const settings = path.join(this.directory, "settings.json");
       const hookPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "claude-hook.js");
@@ -297,7 +311,7 @@ export class ClaudeRuntime {
     return promise;
   }
 
-  private hook(event: ClaudeHookInput): Record<string, unknown> {
+  private async hook(event: ClaudeHookInput): Promise<Record<string, unknown>> {
     const expected = this.expected;
     const correctWorkspace = path.resolve(event.cwd) === this.workspace;
     if (event.hook_event_name === "SessionEnd") {
@@ -310,7 +324,17 @@ export class ClaudeRuntime {
     }
     if (event.hook_event_name === "SessionStart") {
       if (!expected && !this.delivery && correctWorkspace && event.source === "compact" && event.session_id === this.active?.sessionId) {
-        if (!this.activePrompt) return {};
+        const held = this.activePrompt;
+        if (!held) return {};
+        if (typeof held === "function") {
+          const invocation = this.active;
+          const prompt = await held().catch(() => undefined);
+          if (!prompt?.trim() || this.active !== invocation || this.activePrompt !== held ||
+              this.retiring || this.exited || this.expected || this.delivery) {
+            return { continue: false, stopReason: "Cannot confirm the current LoopForge prompt after compaction" };
+          }
+          this.activePrompt = prompt;
+        }
         return { hookSpecificOutput: {
           hookEventName: "SessionStart",
           additionalContext: `LoopForge compact recovery. The following is the exact current held prompt. Resume work from it and use its current submission contract.\n\n${this.activePrompt}`,

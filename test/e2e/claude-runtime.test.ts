@@ -45,7 +45,7 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
     const needsOldRead = !messages.includes(nextPrompt) && !messages.includes("OLD_DYNAMIC_TOOL_RESULT_f82");
     const tool = (input.tools ?? []).find(({ name }) => needsOldRead ? name === "Read" : name.endsWith("loopforge_next"))?.name;
     requests.push({ system, messages, selectedTool: tool ?? "" });
-    if (!tool || requests.length > 5) {
+    if (!tool || !input.tools?.some(({ name }) => name === "mcp__loopforge-adapter__loopforge_next") || requests.length > 5) {
       probeReject(new Error("Unexpected capability probe request or missing tool"));
       response.statusCode = 400; response.end('{"type":"error","error":{"type":"invalid_request_error","message":"Probe failed"}}'); return;
     }
@@ -66,7 +66,12 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
   ] });
   let submissions = 0;
   const loopforge: LoopForgeMcpClient = {
-    async listTools() { return [{ name: "loopforge_next", description: "Submit work", inputSchema: { type: "object", properties: {} } }]; },
+    async listTools() {
+      // Force a cold MCP startup slower than the first native request would be.
+      // Even the initial Read request must see the live submission tool.
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      return [{ name: "loopforge_next", description: "Submit work", inputSchema: { type: "object", properties: {} } }];
+    },
     async callTool(name) {
       if (name === "loopforge_start") return prompt(firstPrompt, "OLD_FIXED_HANDLE_8c1");
       return ++submissions === 1 ? prompt(nextPrompt, "NEW_FIXED_HANDLE_b91") : { content: [{ type: "text", text: '{"ok":true,"stopReason":"completed"}' }] };

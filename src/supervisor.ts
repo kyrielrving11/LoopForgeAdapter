@@ -271,6 +271,16 @@ export class LoopForgeSupervisor {
 
   private async applyAgentDecision(current: InvocationHandle, decision: BridgeCallResult): Promise<AgentToolResult> {
     switch (decision.kind) {
+      case "dream_effect": {
+        const { handle } = decision;
+        this.host.updatePrompt?.(current, () => this.runExclusive(async () => {
+          if (this.active !== current || !this.activeLoopId || this.activeSessionId !== handle.sessionId) {
+            throw new Error("Dream belongs to an inactive invocation");
+          }
+          return this.bridge.redeliverEffect(this.activeLoopId, handle);
+        }));
+        return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
+      }
       case "forward":
         if (decision.classification) this.host.updatePrompt?.(current, decision.classification.prompt);
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };

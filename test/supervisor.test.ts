@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason } from "../src/host/contracts.js";
+import type { HeldPrompt, HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason } from "../src/host/contracts.js";
 import { LoopForgeSupervisor, AutomaticBoundaryUnavailableError } from "../src/supervisor.js";
 import type { LoopForgeMcpClient } from "../src/mcp/bridge.js";
 
@@ -41,7 +41,7 @@ class FakeHost implements HostDriver {
   readonly id = "fake";
   readonly starts: InvocationInput[] = [];
   readonly stops: Array<{ invocation: InvocationHandle; reason: InvocationStopReason }> = [];
-  readonly promptUpdates: Array<{ invocation: InvocationHandle; prompt: string }> = [];
+  readonly promptUpdates: Array<{ invocation: InvocationHandle; prompt: HeldPrompt }> = [];
   private nextId = 1;
   onStop?: () => void;
   constructor(private readonly reported = capabilities) {}
@@ -54,7 +54,7 @@ class FakeHost implements HostDriver {
     this.stops.push({ invocation, reason });
     this.onStop?.();
   }
-  updatePrompt(invocation: InvocationHandle, prompt: string): void {
+  updatePrompt(invocation: InvocationHandle, prompt: HeldPrompt): void {
     this.promptUpdates.push({ invocation, prompt });
   }
 }
@@ -440,6 +440,43 @@ test("Supervisor forwards no LoopForge call while execution is busy and rejects 
     assert.equal(host.starts.length, 1);
   } finally { await supervisor.stop(); }
 }));
+
+for (const mode of ["held", "changed", "paused", "mismatch", "retired"] as const) {
+  test(`effect-only Dream defers exact prompt recovery until compact (${mode})`, () => tempWorkspace(async workspace => {
+    const host = new FakeHost();
+    const loopId = "branch", sessionId = "session";
+    const original = { sessionId, roundId: "r1", transactionId: "first" };
+    const current = { ...original, transactionId: "dream" };
+    const json = (data: object) => ({ type: "text", text: JSON.stringify({ ok: true, loopId, sessionId, ...data }) });
+    const held = (text: string, submissionHandle: typeof original) => ({ content: [
+      { type: "text", text }, json({ contextMode: "fresh_invocation", contextReason: "first_round", submissionHandle }),
+    ] });
+    const receipt = { content: [json({ dream: { delivery: "effect", applied: true }, submissionHandle: current })] };
+    const loopforge = new FakeLoopForge([
+      held("old", original), receipt,
+      { content: [json({ status: mode === "paused" ? "paused" : "running", submissionHandle: mode === "changed" ? original : current })] },
+      held("recompiled", mode === "mismatch" ? original : current),
+    ]);
+    const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
+    try {
+      await supervisor.start({ task: "hold" });
+      const route = await supervisor.handleAgentToolCall("loopforge_dream", { submissionHandle: original, delivery: "effect" });
+      assert.equal(route.kind, "deliver");
+      assert.equal(route.result, receipt);
+      assert.deepEqual(loopforge.calls, ["loopforge_start", "loopforge_dream"]);
+      const resolve = host.promptUpdates.at(-1)?.prompt;
+      assert.ok(typeof resolve === "function");
+      if (mode === "retired") await supervisor.stop();
+      if (mode === "held") assert.equal(await resolve(), "recompiled");
+      else await assert.rejects(resolve());
+      assert.equal(host.starts.length, 1);
+      assert.deepEqual(loopforge.arguments.slice(2), mode === "retired" ? [] : [
+        { loopId, view: "handle" },
+        ...(mode === "held" || mode === "mismatch" ? [{ loopId }] : []),
+      ]);
+    } finally { await supervisor.stop(); }
+  }));
+}
 
 test("Supervisor refreshes held L2 prompts without consuming a second fresh boundary", async () => tempWorkspace(async (workspace) => {
   const host = new FakeHost();

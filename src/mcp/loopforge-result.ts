@@ -18,7 +18,6 @@ export interface LoopForgePromptMetadata {
   contextReason: string;
   level?: LoopForgePromptLevel;
   submissionHandle?: unknown;
-  submission_guidance?: unknown;
   [key: string]: unknown;
 }
 

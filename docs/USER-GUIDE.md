@@ -74,15 +74,11 @@ For a separate LoopForge source checkout, supply its built entrypoint:
 loopforge-adapter start --workspace "C:\work\my-project" --loopforge-cli "C:\work\LoopForge\loopforge\dist\cli.js" --task "Implement the requested change" --claude-runtime reuse
 ```
 
-The workspace must exist. It is used by both Claude and LoopForge MCP and is
-preserved across context changes. The agent submits its own round evaluation;
-field meaning comes from LoopForge's live schemas, prompt and
-`submission_guidance`, not an adapter copy.
-
-The prompt and live MCP schemas are the model's authority for round facts.
-Structured LoopForge metadata stays in the adapter's volatile routing path;
-the model receives a fixed host note that contains no round IDs, submission
-handles, guidance or dynamic boundary labels.
+Claude and LoopForge MCP share the existing workspace across context changes.
+The agent reads the current prompt and uses the live MCP tool schemas for
+field meanings when submitting its evaluation. The adapter manages startup
+and resume. Initial prompt delivery omits the submission handle. To retrieve
+it, call `loopforge_status` with `view="handle"` and the prompt's `loopId`.
 
 Record the printed `LoopForge loop: <id>`. Ctrl+C requests host shutdown and a
 LoopForge pause; check the returned pause result. Resume in the same workspace:
@@ -135,6 +131,14 @@ inside the same PTY. A full Dream, an operator answer or a `next` redelivery
 can retain the original L2 label. When the session and round match and
 there is no submission receipt, the adapter refreshes the current prompt
 in place. Use the latest returned `submissionHandle` for the next submission.
+
+An applied Dream with `delivery="effect"` returns a receipt and a new handle
+without repeating the prompt. If Claude compacts the conversation, the
+adapter retrieves the current prompt from LoopForge before restoring context.
+If it cannot confirm the same held transaction, it stops that recovery
+instead of injecting the old prompt. Compression alone keeps the current
+invocation and round.
+
 A fresh session may still represent the same logical
 round. LoopForge decides these boundaries. Host reuse preserves services and skill availability, not prior dialogue, tool outputs, expanded
 skill bodies, implicit habits or guaranteed provider KV/prefix cache hits.
@@ -235,7 +239,10 @@ settings are imported. Source settings hooks, auto-memory and output styles are
 excluded. Same-invocation continuations keep their native conversation
 history. Claude's native background tasks, workflows and subagents remain
 available. Tracked work must finish before LoopForge submission or session
-handoff; child Agents cannot call LoopForge governance tools. `CronCreate`
+handoff. If the adapter blocks a submission, its message identifies pending
+tools, subagents, background tasks or missing execution identity. No evaluation
+has reached LoopForge at that point. A failed task-control call leaves the
+target task tracked. Child Agents cannot call LoopForge governance tools. `CronCreate`
 remains unavailable because the adapter cannot observe when scheduled work is
 retired.
 

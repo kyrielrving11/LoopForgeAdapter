@@ -1,3 +1,4 @@
+import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 import { BridgeControlClient, bridgeResultForAgent, type BridgeControlEndpoint } from "./control.js";
 import { HOST_ADMISSION_FIELD } from "../host/contracts.js";
@@ -13,9 +14,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function reply(id: number | string | null | undefined, result: Record<string, unknown>): void {
+function reply(id: number | string | null | undefined, result: Record<string, unknown>, written?: (error?: Error | null) => void): void {
   if (id === undefined) return;
-  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`, written);
+}
+
+// This only attests to the stdio write, not to what the provider received.
+function notifyToolListSent(error?: Error | null): void {
+  const address = process.env.LOOPFORGE_LIST_ENDPOINT;
+  const listToken = process.env.LOOPFORGE_LIST_TOKEN;
+  if (error || !address || !listToken) return;
+  const socket = createConnection(address);
+  socket.once("error", () => socket.destroy());
+  socket.setTimeout(4000, () => socket.destroy());
+  socket.once("connect", () => socket.end(JSON.stringify({ listToken }) + "\n"));
 }
 
 function errorReply(id: number | string | null | undefined, code: number, message: string): void {
@@ -75,7 +87,7 @@ async function run(): Promise<void> {
           return;
         case "tools/list": {
           const tools = await control.listTools();
-          reply(request.id, { tools });
+          reply(request.id, { tools }, tools.some((tool) => tool.name === "loopforge_next") ? notifyToolListSent : undefined);
           return;
         }
         case "tools/call": {

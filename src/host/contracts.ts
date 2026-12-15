@@ -57,6 +57,10 @@ export interface InvocationHandle extends AsyncIterable<HostEvent> {
   write(data: string): void;
 }
 
+/** A receipt-only Dream changes the held prompt without sending its body.
+ * Resolve it only if this invocation later needs compact recovery. */
+export type HeldPrompt = string | (() => Promise<string>);
+
 export interface HostDriver {
   readonly id: string;
   probe(): Promise<HostCapabilities>;
@@ -66,7 +70,7 @@ export interface HostDriver {
   /** Validate one-use execution ownership before forwarding; release on reply. */
   beginToolCall?(handle: InvocationHandle, name: string, admission?: string): () => void;
   /** Replace the volatile held prompt used if this session is compacted. */
-  updatePrompt?(handle: InvocationHandle, prompt: string): void;
+  updatePrompt?(handle: InvocationHandle, prompt: HeldPrompt): void;
   /** Retire the old context and confirm the replacement session and input. */
   replaceInvocation?(handle: InvocationHandle, input: InvocationInput): Promise<InvocationHandle>;
 }

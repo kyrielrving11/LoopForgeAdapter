@@ -5,11 +5,81 @@ import path from "node:path";
 import { confirmedToolDenials } from "../src/hosts/claude-denials.js";
 import { test } from "node:test";
 import { ClaudeExecutionBoundary } from "../src/hosts/claude-execution.js";
+import { normalizeClaudeHookInput } from "../src/hosts/claude-hook-input.js";
 import type { ClaudeHookInput } from "../src/hosts/claude-lifecycle.js";
 
 const event = (hook_event_name: string, tool_use_id: string, tool_name = "Read", extra: Partial<ClaudeHookInput> = {}): ClaudeHookInput => ({ hook_event_name, tool_use_id, tool_name, session_id: "native", cwd: "/workspace", ...extra });
 const submit = "mcp__loopforge-adapter__loopforge_next";
 const admission = (output: Record<string, unknown>) => output.adapterAdmission as string;
+
+test("a denied background request releases its call without creating uncontained work", () => {
+  const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+  boundary.preTool(event("PreToolUse", "launch", "Bash"));
+  boundary.observe(normalizeClaudeHookInput({
+    ...event("PermissionDenied", "launch", "Bash"),
+    tool_input: { run_in_background: true },
+  }));
+  assert.equal(boundary.canReplace(), true);
+  const token = admission(boundary.preTool(event("PreToolUse", "submit", submit)));
+  boundary.begin("loopforge_next", token)();
+});
+
+for (const tool of ["TaskStop", "TaskOutput"]) {
+  test(`failed ${tool} releases the control call but cannot retire its target`, () => {
+    const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+    boundary.observe(normalizeClaudeHookInput({
+      ...event("PostToolUse", "launch", "Bash"),
+      tool_response: { backgroundTaskId: "job-1", status: "running" },
+    }));
+    boundary.preTool(event("PreToolUse", "control", tool));
+    boundary.observe(normalizeClaudeHookInput({
+      ...event("PostToolUseFailure", "control", tool),
+      tool_input: { task_id: "job-1" },
+      tool_response: { status: "failed" },
+    }));
+    const token = admission(boundary.preTool(event("PreToolUse", "submit", submit)));
+    assert.equal(boundary.canReplace(), false);
+    assert.throws(() => boundary.begin("loopforge_next", token), /background task \(job-1\)/);
+    boundary.observe(event("TaskCompleted", "", "Task", { backgroundTaskId: "job-1" }));
+    boundary.begin("loopforge_next", token)();
+  });
+}
+
+test("a denied submission reports only remaining blockers without consuming its admission", () => {
+  const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+  boundary.preTool(event("PreToolUse", "foreground"));
+  boundary.observe(event("SubagentStart", "", "Agent", { agent_id: "child" }));
+  boundary.observe(event("PostToolUse", "launch", "Monitor", { backgroundTaskId: "job-1", background: true }));
+  const token = admission(boundary.preTool(event("PreToolUse", "submit", submit)));
+  const begin = () => boundary.begin("loopforge_next", token);
+  assert.throws(begin, /1 other tool call must finish.*1 subagent must finish.*1 background task \(job-1\)/);
+  boundary.observe(event("PostToolUse", "foreground"));
+  boundary.observe(event("SubagentStop", "", "Agent", { agent_id: "child" }));
+  boundary.observe(event("PostToolUseFailure", "stop", "TaskStop", { backgroundTaskId: "job-1" }));
+  assert.throws(begin, (error: Error) => {
+    assert.match(error.message, /1 background task \(job-1\)/);
+    assert.doesNotMatch(error.message, /other tool|subagent|uncontained/);
+    assert(!error.message.includes(token));
+    return true;
+  });
+  boundary.observe(event("TaskCompleted", "", "Monitor", { backgroundTaskId: "job-1" }));
+  begin()();
+  assert.throws(begin, /no current/);
+});
+
+test("submission feedback bounds task IDs and omits untrusted hook text", () => {
+  const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+  for (const backgroundTaskId of ["omit\nthis", "t1", "t2", "t3", "t4", "t5"]) {
+    boundary.observe(event("PostToolUse", "", "Bash", { backgroundTaskId, background: true }));
+  }
+  const token = admission(boundary.preTool(event("PreToolUse", "submit", submit)));
+  assert.throws(() => boundary.begin("loopforge_next", token), (error: Error) => {
+    assert.match(error.message, /6 background tasks \(t1, t2, t3, t4\)/);
+    assert.doesNotMatch(error.message, /omit|t5/);
+    return true;
+  });
+  assert(!boundary.canReplace());
+});
 
 test("submission is blocked until all concurrent tools and subagents finish", () => {
   const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
