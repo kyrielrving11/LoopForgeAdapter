@@ -275,7 +275,7 @@ test("compact SessionStart restores the current prompt and never replays pre-Dre
     const compact = await event("SessionStart", "native", { source: "compact" });
     const context = ((compact.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "";
     assert.ok(context.includes(prompt));
-    assert.match(context, /exact current held prompt/);
+    assert.match(context, /view=handle/);
     assert.ok(!context.includes("private-loop-id"));
     let reads = 0;
     driver.updatePrompt(invocation, async () => { reads++; return "current Dream revision"; });
@@ -286,7 +286,7 @@ test("compact SessionStart restores the current prompt and never replays pre-Dre
       assert.ok(text.endsWith("current Dream revision"));
       assert.ok(!text.includes(prompt));
     }
-    assert.equal(reads, 1);
+    assert.equal(reads, 2);
     driver.updatePrompt(invocation, async () => { throw new Error("changed"); });
     const failed = await event("SessionStart", "native", { source: "compact" });
     assert.equal(failed.continue, false);

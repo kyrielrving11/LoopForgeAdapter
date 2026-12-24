@@ -1,3 +1,4 @@
+import { controlPeer } from "../fixtures/control-peer.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer } from "node:http";
@@ -40,6 +41,11 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
     request.setEncoding("utf8");
     for await (const chunk of request) body += chunk;
     const input = JSON.parse(body) as { model: string; messages: unknown[]; system?: string | Array<{ text?: string }>; tools?: Array<{ name: string }> };
+    if (!input.tools?.length && JSON.stringify(input.messages).includes("Write the title")) {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ type: "message", role: "assistant", content: [{ type: "text", text: "Probe" }] }));
+      return;
+    }
     const system = typeof input.system === "string" ? input.system : (input.system ?? []).map((block) => block.text ?? "").join("\n");
     const messages = JSON.stringify(input.messages);
     const needsOldRead = !messages.includes(nextPrompt) && !messages.includes("OLD_DYNAMIC_TOOL_RESULT_f82");
@@ -61,11 +67,11 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const prompt = (text: string, submissionHandle: string) => ({ content: [
-    { type: "text", text }, { type: "text", text: JSON.stringify({ contextMode: "fresh_invocation", contextReason: "round_boundary", sessionId: "lf-session", loopId: "lf-loop", submissionHandle }) },
-  ] });
+  const peer = controlPeer();
+  const { prompt } = peer;
   let submissions = 0;
   const loopforge: LoopForgeMcpClient = {
+    ...peer,
     async listTools() {
       // Force a cold MCP startup slower than the first native request would be.
       // Even the initial Read request must see the live submission tool.
@@ -189,6 +195,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     request.setEncoding("utf8");
     for await (const chunk of request) body += chunk;
     const input = JSON.parse(body) as { model: string; messages: unknown[]; system?: unknown; tools?: Array<{ name: string }> };
+    if (!input.tools?.length && JSON.stringify(input.messages).includes("Write the title")) {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ type: "message", role: "assistant", content: [{ type: "text", text: "Probe" }] }));
+      return;
+    }
     const context = JSON.stringify({ messages: input.messages, system: input.system });
     const toolNames = (input.tools ?? []).map((tool) => tool.name);
     requests.push({ context, toolNames });
@@ -249,11 +260,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const prompt = (text: string, handle: string, mode = "fresh_invocation") => ({ content: [
-    { type: "text", text }, { type: "text", text: JSON.stringify({ contextMode: mode, contextReason: "round_boundary", sessionId: "lf-session", loopId: "lf-loop", submissionHandle: handle }) },
-  ] });
+  const peer = controlPeer();
+  const { prompt } = peer;
   let submissions = 0;
   const loopforge: LoopForgeMcpClient = {
+    ...peer,
     async listTools() { return [{ name: "loopforge_next", description: "Submit work", inputSchema: { type: "object", properties: {} } }]; },
     async callTool(name, args) {
       if (name === "loopforge_start") return prompt(firstPrompt, "OLD_HANDLE_751");

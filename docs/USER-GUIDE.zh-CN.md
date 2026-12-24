@@ -13,12 +13,9 @@ LoopForge 提供已提交事实与当前轮信息，Agent 负责判断和行动�
 - 单独安装的 LoopForge，或已构建的源码入口 `loopforge/dist/cli.js`。
 - 在目标工作区先直接运行 `claude`，完成认证、模型配置及工作区信任。
 
-Windows（Node.js 24.16.0）和 Linux（Debian Bookworm 容器、Node.js
-18.20.8）均已使用 LoopForge 4.1.7（`fe0dfd5`）、Claude Code 2.1.332
-和本地模拟模型服务验证 MCP 生命周期和同轮提示重发。macOS 尚未同等验证。
-请在目标系统重新执行 `npm ci` 安装原生 `node-pty` 依赖。Claude Code
-2.1.332 的 npm 安装包声明要求 Node.js >=22，通过 npm 安装时请使用
-满足该要求的版本。
+需要提供 B5 控制协议的 LoopForge 4.2.0。此次 Windows 验证使用 Node.js 24.16.0、
+Claude Code 2.1.353 和本地模拟模型服务。Linux 和 macOS 尚需单独验证。
+请在目标系统执行 `npm ci` 安装原生 `node-pty` 依赖，并核对 Claude 安装包的版本要求。
 
 在 Linux 上，向适配器 CLI 单独发送 `SIGTERM` 会请求暂停，成功暂停后返回
 143。请为 LoopForge 保留响应时间。适配器会等待 Claude PTY 进程组退出，
@@ -109,6 +106,11 @@ Dream 返回完整提示、转交人工答复或 `next` 重发提示时，提示
 L2 标记。如果新旧句柄属于同一个 LoopForge 会话和轮次，且没有提交回执，
 适配器会在当前 Claude 会话内更新提示。下一次提交请使用最新返回的
 `submissionHandle`。
+
+模型可以用 `loopforge_restart_held` 和最新的 `submissionHandle` 主动同轮重开。
+普通拒收不会强制更换会话。每次确认压缩时，适配器通过 `view="current"`
+重新取回当前工作，并在读取前后核对版本。只有接入可信请求和答复回执的宿主才
+开放 `loopforge_defer_restart`。独立 CLI 无法确认业务答复，因此隐藏这一工具。
 
 ## 4. 暂停和恢复
 
@@ -261,13 +263,13 @@ LoopForge 治理工具。`CronCreate` 暂不可用，因为适配器无法观测
 | `--input-json JSON`、`--input-file FILE` | 原样传给 start/resume 的对象，二选一 |
 | `--task TEXT` | start 简便输入 |
 | `--loop-id ID` | start/resume 简便输入 |
-| `--max-rounds N`、`--plan-source FILE` | start 简便输入 |
+| `--plan-source FILE` | start 简便输入 |
 | `--constraint TEXT`、`--criterion TEXT` | start 简便输入，可重复 |
 | `--invocation-lost`、`--current-user-instruction TEXT` | resume 简便输入 |
 
 精确 JSON 输入不能与简便输入参数混用，但可与工作区、宿主、MCP
 和 LoopForge 启动参数搭配。复杂配置优先写入 JSON 文件，例如
-`{"task":"实现所需功能","maxRounds":5}`，然后使用：
+`{"task":"实现所需功能"}`，然后使用：
 
 ```powershell
 loopforge-adapter start --workspace "C:\work\my-project" --input-file "C:\work\start.json"

@@ -31,8 +31,9 @@ for (const length of [38188, 117846]) test("Windows delivers a " + length + "-un
     const tool = "mcp__" + name + "__loopforge_next";
     let requests = 0;
     const relay = await startAnthropicProbe({
-      maximumRequests: 1,
+      maximumRequests: 2,
       inspect(input) {
+        if (!input.tools?.length && JSON.stringify(input.messages).includes("Write the title")) return;
         requests++;
         // UserPromptSubmit verifies the hash. Independently check the full
         // multiline body made it into the first provider request exactly once.

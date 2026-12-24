@@ -215,6 +215,8 @@ export class ClaudeCodeDriver implements HostDriver {
       promptDeliveryConfirmation: installed && ptyAvailable && supports("--session-id") && lifecycleAvailable,
       hardStop: installed && ptyAvailable,
       workspaceContinuity: true,
+      controlledHandoff: installed && ptyAvailable && bridgeAvailable && lifecycleAvailable &&
+        supports("--session-id") && supports("--mcp-config"),
       toolResultInterception: installed && ptyAvailable && bridgeAvailable &&
         supports("--session-id") && lifecycleAvailable && supports("--mcp-config"),
       warmHostRuntime: installed && ptyAvailable && this.reuseProcess && lifecycleAvailable,
@@ -260,6 +262,11 @@ export class ClaudeCodeDriver implements HostDriver {
   beginToolCall(handle: InvocationHandle, name: string, admission?: string): () => void {
     if (!this.runtime?.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
     return this.runtime.beginToolCall(name, admission);
+  }
+
+  freezeIdle(handle: InvocationHandle): void {
+    if (!this.runtime) throw new Error("Claude invocation handle is inactive");
+    this.runtime.freezeIdle(handle);
   }
 
   updatePrompt(handle: InvocationHandle, prompt: HeldPrompt): void {

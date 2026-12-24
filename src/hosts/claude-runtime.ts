@@ -56,6 +56,8 @@ interface ExpectedSession {
 }
 
 interface ExpectedPromptDelivery {
+  confirming?: boolean;
+  onDelivered: InvocationInput["onDelivered"];
   hash: string;
   arm(): void;
   resolve(): void;
@@ -121,6 +123,12 @@ export class ClaudeRuntime {
     return this.execution.begin(name, admission);
   }
 
+  freezeIdle(handle: InvocationHandle): void {
+    if (handle !== this.active || this.expected || this.delivery || this.retiring || this.exited || !this.execution)
+      throw new Error("Claude invocation cannot be frozen");
+    this.execution.freezeIdle();
+  }
+
   assertReplacement(handle: InvocationHandle, input: InvocationInput): void {
     if (handle !== this.active || this.expected || this.delivery || this.exited || this.retiring) throw new Error("Claude invocation cannot be replaced");
     if (path.resolve(input.workspace) !== this.workspace) throw new Error("Claude runtime cannot change workspace");
@@ -132,7 +140,7 @@ export class ClaudeRuntime {
       throw new Error("Claude resume session ID must not be empty");
     }
     this.workspace = path.resolve(input.workspace);
-    this.activePrompt = input.prompt;
+    this.activePrompt = input.onDelivered ? undefined : input.prompt;
     this.resumeSessionId = input.resumeSessionId;
     try {
       this.fixedCapabilities = captureFixedCapabilities(this.options.capabilityFiles);
@@ -165,7 +173,7 @@ export class ClaudeRuntime {
         TaskCompleted: [{ hooks: [hook] }],
       } }), { mode: 0o600 });
       const ready = this.expect(input.resumeSessionId ? "resume" : "startup", input.metadata);
-      const delivered = this.expectPrompt(input.prompt);
+      const delivered = this.expectPrompt(input);
       const args = [
         ...(input.resumeSessionId ? ["--resume", input.resumeSessionId] : ["--session-id", randomUUID()]),
         "--settings", settings, "--setting-sources", "", "--strict-mcp-config",
@@ -211,7 +219,7 @@ export class ClaudeRuntime {
     const old = this.active!;
     old.suspend();
     const ready = this.expect("clear", input.metadata, old.sessionId);
-    const delivered = this.expectPrompt(input.prompt);
+    const delivered = this.expectPrompt(input);
     // These short input-delivery gaps are not evidence of a reset. Only the
     // matching SessionEnd(clear) + SessionStart(clear, new id) authorize it.
     this.terminal!.write("\u001b");
@@ -223,7 +231,7 @@ export class ClaudeRuntime {
     old.finish(0, "fresh_invocation");
     await this.pastePrompt(input.prompt);
     await delivered;
-    this.activePrompt = input.prompt;
+    this.activePrompt = input.onDelivered ? undefined : input.prompt;
     next.push({ type: "diagnostic", message: `Reused Claude process ${next.pid}; confirmed a new session ${next.sessionId} and exact prompt delivery.` });
     return next;
   }
@@ -279,6 +287,8 @@ export class ClaudeRuntime {
     this.active?.finish(0, reason);
     this.active = undefined;
     this.activePrompt = undefined;
+    // On Windows the PTY worker still owns native handles after the child
+    // exits. Release them as well as confirming process-tree termination.
     terminal?.destroy?.();
     terminal?.dispose?.();
     await this.lifecycle.close();
@@ -302,11 +312,11 @@ export class ClaudeRuntime {
     return promise;
   }
 
-  private expectPrompt(prompt: string): Promise<void> {
+  private expectPrompt(input: InvocationInput): Promise<void> {
     const promise = new Promise<void>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const delivery: ExpectedPromptDelivery = {
-        hash: claudePromptHash(prompt),
+        hash: claudePromptHash(input.prompt), onDelivered: input.onDelivered,
         arm: () => {
           timer ??= setTimeout(() => delivery.reject(new Error("Claude prompt delivery confirmation timed out")), this.options.timeoutMs);
         },
@@ -338,7 +348,8 @@ export class ClaudeRuntime {
     if (event.hook_event_name === "SessionStart") {
       if (!expected && !this.delivery && correctWorkspace && event.source === "compact" && event.session_id === this.active?.sessionId) {
         const held = this.activePrompt;
-        if (!held) return {};
+        if (!held) return { continue: false, stopReason: "LoopForge recovery is not ready" };
+        let restored = held;
         if (typeof held === "function") {
           const invocation = this.active;
           const prompt = await held().catch(() => undefined);
@@ -346,11 +357,11 @@ export class ClaudeRuntime {
               this.retiring || this.exited || this.expected || this.delivery) {
             return { continue: false, stopReason: "Cannot confirm the current LoopForge prompt after compaction" };
           }
-          this.activePrompt = prompt;
+          restored = prompt;
         }
         return { hookSpecificOutput: {
           hookEventName: "SessionStart",
-          additionalContext: `LoopForge compact recovery. The following is the exact current held prompt. Resume work from it and use its current submission contract.\n\n${this.activePrompt}`,
+          additionalContext: `LoopForge compact recovery. Resume from current work. Read loopforge_status(view=handle) before writing.\n\n${restored}`,
         } };
       }
       const valid = correctWorkspace && expected && event.source === expected.source &&
@@ -385,6 +396,17 @@ export class ClaudeRuntime {
           return { decision: "block", reason: "LoopForge prompt delivery did not match; no action was authorized" };
         }
         const delivery = this.delivery;
+        if (delivery.confirming || !this.active || !correctWorkspace)
+          return { decision: "block", reason: "Inactive or duplicate delivery" };
+        delivery.confirming = true;
+        try {
+          await delivery.onDelivered?.(this.active);
+          if (this.retiring || this.exited || this.delivery !== delivery)
+            throw new Error("Claude exited during activation");
+        } catch (error) {
+          delivery.reject(error instanceof Error ? error : new Error("Host activation failed"));
+          return { decision: "block", reason: "LoopForge did not confirm this execution generation" };
+        }
         this.delivery = undefined;
         delivery.resolve();
         return {};
@@ -398,7 +420,8 @@ export class ClaudeRuntime {
       }
       if (event.hook_event_name === "PreToolUse") {
         const output = this.execution!.preTool(event);
-        if (output.adapterAdmission && event.tool_use_id && event.tool_name === `mcp__${this.options.bridgeServerName}__loopforge_next`) {
+        if (output.adapterAdmission && event.tool_use_id && ["loopforge_next", "loopforge_restart_held"].some(
+          name => event.tool_name === `mcp__${this.options.bridgeServerName}__${name}`)) {
           output.pendingToolIds = this.execution!.pendingToolIds(event.tool_use_id);
         }
         return output;

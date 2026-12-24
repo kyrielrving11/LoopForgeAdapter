@@ -65,7 +65,9 @@ class FakeLoopForge implements LoopForgeMcpClient {
   private nextResults: Record<string, unknown>[];
   constructor(results: Record<string, unknown>[], private readonly instructions?: string) { this.nextResults = [...results]; }
   getInstructions(): string | undefined { return this.instructions; }
-  async listTools() { return []; }
+  async listTools() { return [{ name: "loopforge_status", inputSchema: {
+    properties: { view: { enum: ["handle", "current"] } },
+  } }]; }
   async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown> & { content: Array<{ type: string; text: string }> }> {
     this.calls.push(name);
     this.arguments.push(args);
@@ -501,7 +503,10 @@ for (const mode of ["held", "changed", "paused", "mismatch", "retired"] as const
     const loopforge = new FakeLoopForge([
       held("old", original), receipt,
       { content: [json({ status: mode === "paused" ? "paused" : "running", submissionHandle: mode === "changed" ? original : current })] },
-      held("recompiled", mode === "mismatch" ? original : current),
+      { content: [json({ view: "current", version: 3, purpose: "restore", event: "read", scope: "visible_branch",
+        snapshotRef: "s", branchId: "b", gaps: [], coverage: "complete", items: [{ heldId: "h", status: "running",
+          work: { acceptance: {}, deliveryRef: "r", memory: "recompiled", read: ["inputs"] }, observations: [] }] })] },
+      { content: [json({ status: "running", submissionHandle: mode === "mismatch" ? original : current })] },
     ]);
     const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
     try {
@@ -513,12 +518,12 @@ for (const mode of ["held", "changed", "paused", "mismatch", "retired"] as const
       const resolve = host.promptUpdates.at(-1)?.prompt;
       assert.ok(typeof resolve === "function");
       if (mode === "retired") await supervisor.stop();
-      if (mode === "held") assert.equal(await resolve(), "recompiled");
+      if (mode === "held") assert.match(await resolve(), /recompiled/);
       else await assert.rejects(resolve());
       assert.equal(host.starts.length, 1);
       assert.deepEqual(loopforge.arguments.slice(2), mode === "retired" ? [] : [
         { loopId, view: "handle" },
-        ...(mode === "held" || mode === "mismatch" ? [{ loopId }] : []),
+        ...(mode === "held" || mode === "mismatch" ? [{ loopId, view: "current" }, { loopId, view: "handle" }] : []),
       ]);
     } finally { await supervisor.stop(); }
   }));
@@ -535,8 +540,8 @@ test("Supervisor refreshes held L2 prompts without consuming a second fresh boun
     }) },
   ] });
   const updates = [held("dream"), held("dream"), held("instruction"), held("answer")];
-  const loopforge = new FakeLoopForge([held("t"), ...updates, held("retry", {
-    contextReason: "rejection_escalation", submission_receipt: { disposition: "rejected" },
+  const loopforge = new FakeLoopForge([held("t"), ...updates, held("successor", {
+    contextReason: "agent_requested", submission_receipt: { disposition: "accepted" },
   })]);
   const audit: Array<Record<string, unknown>> = [];
   const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace, onAudit: event => audit.push(event) });

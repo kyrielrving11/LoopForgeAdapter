@@ -9,12 +9,10 @@ without a learned profile or independent history store.
 
 Use Node.js >=18, an interactive terminal, a complete local Claude Code
 >=2.1.323 installation and a separately installed or built LoopForge runtime.
-LoopForge 4.1.7 (`fe0dfd5`) and Claude Code 2.1.332 passed MCP lifecycle
-and native held-round tests on Windows (Node.js 24.16.0) and Linux
-(Debian Bookworm container, Node.js 18.20.8) with a local scripted provider.
-Run `npm ci` on each platform for native PTY support. Claude Code's npm
-installer for 2.1.332 declares Node.js >=22, so use Node.js 22 or newer
-when installing that package. macOS has not undergone equivalent testing.
+Use LoopForge 4.2.0 with the B5 control protocol. Windows testing used
+Claude Code 2.1.353, Node.js 24.16.0 and a local scripted provider.
+Run `npm ci` on each platform for native PTY support. Check the Node.js
+requirement of your Claude installer. Linux and macOS need separate B5 validation.
 
 On Linux, send SIGTERM to the adapter CLI itself to request a pause
 (exit 143 on successful pause). Allow time for LoopForge to respond.
@@ -149,7 +147,11 @@ in place. Use the latest returned `submissionHandle` for the next submission.
 
 An applied Dream with `delivery="effect"` returns a receipt and a new handle
 without repeating the prompt. If Claude compacts the conversation, the
-adapter retrieves the current prompt from LoopForge before restoring context.
+adapter reads the latest `view="current"` between matching handle reads.
+It repeats this on every compact event. To change conversation without
+submitting, use `loopforge_restart_held` with the live submission handle.
+Deferred restarts require a trusted embedding that observes request and
+reply delivery. They are unavailable in the standalone CLI.
 If it cannot confirm the same held transaction, it stops that recovery
 instead of injecting the old prompt. Compression alone keeps the current
 invocation and round.
@@ -284,13 +286,13 @@ Use `loopforge-adapter help` or root `--help`. `start --help` is not supported.
 | `--input-json JSON`, `--input-file FILE` | Exact start/resume object; choose one |
 | `--task TEXT` | Convenience start input |
 | `--loop-id ID` | Convenience start/resume input |
-| `--max-rounds N`, `--plan-source FILE` | Convenience start input |
+| `--plan-source FILE` | Convenience start input |
 | `--constraint TEXT`, `--criterion TEXT` | Repeatable convenience start inputs |
 | `--invocation-lost`, `--current-user-instruction TEXT` | Convenience resume inputs |
 
 Exact JSON input cannot be combined with convenience inputs. Host, workspace,
 MCP and LoopForge process options remain available. For complex input, create
-a JSON file such as `{"task":"Implement the requested change","maxRounds":5}`:
+a JSON file such as `{"task":"Implement the requested change"}`:
 
 ```powershell
 loopforge-adapter start --workspace "C:\work\my-project" --input-file "C:\work\start.json"

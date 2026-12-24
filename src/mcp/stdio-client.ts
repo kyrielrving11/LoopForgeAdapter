@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { LoopForgeMcpClient, McpToolDefinition } from "./bridge.js";
@@ -47,6 +48,29 @@ export class StdioMcpClient implements LoopForgeMcpClient {
     this.spawnProcess = options.spawnProcess ?? ((command, args, spawnOptions) => spawn(command, args, spawnOptions));
   }
 
+  private channel?: string;
+  private generation = 0;
+  private instanceId: string | undefined;
+
+  async enableHosting(): Promise<void> {
+    if (this.started && !this.channel) throw new Error("Host control requires a private transport");
+    this.channel ??= randomUUID();
+    await this.ensureStarted();
+  }
+
+  async hostRequest(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (!this.channel) throw new Error("Host control unavailable");
+    const reply = await this.request("loopforge/host", { ...args, channel: this.channel });
+    const state = reply.control as { generation: number; instance?: { instanceId: string } } | undefined;
+    if (state) {
+      this.generation = state.generation;
+      // An inspection is not proof of ownership. Only bind this peer on activation.
+      if (args.action === "activate") this.instanceId = state.instance?.instanceId;
+      if (args.action === "prepare") this.instanceId = undefined;
+    }
+    return reply;
+  }
+
   getInstructions(): string | undefined {
     return this.instructions;
   }
@@ -58,7 +82,8 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   }
 
   async callTool(name: string, args: Record<string, unknown>): Promise<McpToolResult> {
-    const result = await this.request("tools/call", { name, arguments: args });
+    const result = await this.request("tools/call", { name, arguments: args,
+      ...(this.channel ? { channel: this.channel, generation: this.generation, instanceId: this.instanceId } : {}) });
     return result as McpToolResult;
   }
 
@@ -98,7 +123,8 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   private async startTransport(): Promise<void> {
     const spawnOptions = {
       ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }),
-      env: { ...process.env, ...this.options.env },
+      env: { ...process.env, ...this.options.env,
+        ...(this.channel ? { LOOPFORGE_HOST_CHANNEL: this.channel } : {}) },
       stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
     };
     const child = this.spawnProcess(this.options.command, this.options.args ?? [], spawnOptions);
@@ -118,6 +144,11 @@ export class StdioMcpClient implements LoopForgeMcpClient {
       capabilities: {},
       clientInfo: { name: "loopforge-adapter", version: "0.1.0" },
     });
+    if (this.channel) {
+      const caps = initialized.capabilities as { experimental?: Record<string, { confirmation: string }> } | undefined;
+      if (caps?.experimental?.["loopforge/context"]?.confirmation !== "host_control_v1")
+        throw new Error("Missing LoopForge host control v1");
+    }
     this.instructions = typeof initialized.instructions === "string" ? initialized.instructions : undefined;
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`);
   }

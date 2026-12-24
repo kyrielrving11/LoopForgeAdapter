@@ -30,7 +30,6 @@ Options:
   --input-file FILE               Read the exact start/resume object from a JSON file
   --task TEXT                     Convenience field for start
   --loop-id ID                    Durable LoopForge id for start/resume
-  --max-rounds N                  Convenience field for start
   --plan-source FILE              Convenience field for start
   --constraint TEXT               Convenience field for start (repeatable)
   --criterion TEXT                Convenience field for start (repeatable)
@@ -99,7 +98,6 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   let inputFile: string | undefined;
   let task: string | undefined;
   let loopId: string | undefined;
-  let maxRounds: number | undefined;
   let planSource: string | undefined;
   const constraints: string[] = [];
   const criteria: string[] = [];
@@ -150,11 +148,6 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
       [task, index] = value(args, index, flag);
     } else if (flag === "--loop-id") {
       [loopId, index] = value(args, index, flag);
-    } else if (flag === "--max-rounds") {
-      const raw: string = value(args, index, flag)[0];
-      index += 1;
-      maxRounds = Number(raw);
-      if (!Number.isInteger(maxRounds) || maxRounds < 1) throw new Error("--max-rounds must be a positive integer");
     } else if (flag === "--plan-source") {
       [planSource, index] = value(args, index, flag);
     } else if (flag === "--constraint") {
@@ -183,7 +176,7 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   }
   if (mcpConfigPath !== undefined) mcpConfigPath = path.resolve(mcpConfigPath);
   if (inputJson !== undefined && inputFile !== undefined) throw new Error("Use only one of --input-json and --input-file");
-  const convenienceUsed = task !== undefined || loopId !== undefined || maxRounds !== undefined ||
+  const convenienceUsed = task !== undefined || loopId !== undefined ||
     planSource !== undefined || constraints.length > 0 || criteria.length > 0 || invocationLost ||
     currentUserInstruction !== undefined;
   if ((inputJson !== undefined || inputFile !== undefined) && convenienceUsed) {
@@ -197,7 +190,6 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
     if (!task) throw new Error("start requires --task, --input-json, or --input-file");
     input = { task };
     if (loopId !== undefined) input.loopId = loopId;
-    if (maxRounds !== undefined) input.maxRounds = maxRounds;
     if (planSource !== undefined) input.planSource = planSource;
     if (constraints.length > 0) input.constraints = constraints;
     if (criteria.length > 0) input.criteria = criteria;

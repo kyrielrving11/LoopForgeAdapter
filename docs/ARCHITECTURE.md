@@ -125,13 +125,34 @@ during normal shutdown. Abrupt termination may leave
 temporary files. Claude and external services retain their own storage
 behavior; the adapter does not copy or replay their transcripts.
 
-An effect-only Dream replaces the volatile prompt with a deferred read.
-On the first subsequent compact hook, the supervisor checks the active
-invocation and the live handle via `loopforge_status(view="handle")`. It
-requests plain `loopforge_resume(loopId)` and verifies the returned handle
-again. The hook restores only the prompt body after confirming the native
-session is still current. A later full prompt supersedes the deferred read.
-No separate memory store or transcript reconstruction is involved.
+Each native compact event checks the active supervisor, native session,
+workspace and live handle. The adapter reads `current` on one visible branch
+and snapshot, checks complete coverage and verifies handle and owner again.
+A changed version, unsupported view or missing fragment stops recovery.
+An effect-only Dream updates the expected handle. No restore body is cached.
+
+## Controlled handoff
+
+The supervisor starts a private stdio peer and negotiates `host_control_v1`.
+The control credential, generation and execution identity travel outside
+model tool arguments. A verified host supplies `loopforge_restart_held` for
+same-round replacement. The supervisor freezes execution and checks the
+current transaction. The core persists the operation and prepares the L2
+prompt. The native hook checks the actual input before the supervisor
+activates that operation. Activation records the new native session and
+acknowledges any opening once. After a lost reply the supervisor inspects
+the operation and retries only the matching acknowledgement. Uncertain
+ownership, a live previous process or a missing receipt blocks execution.
+
+Trusted embeddings can opt into `trustedRequests` when they can attest
+both request identity and answer delivery. Feed `receiveRequest` and
+`confirmAnswer` a strict common event sequence. Deliver returned `in_place`
+work through the embedding. On `waiting_for_idle`, call `resumeDeferred()`
+after native actions drain. Only `delivered` or successful deferred
+activation consumes a due preference. A revision received before activation
+invalidates the candidate. The model may reserve or cancel using
+`loopforge_defer_restart`. The preference lives only in this supervisor
+session. The standalone CLI has no answer-receipt source and hides that tool.
 
 After adapter process loss, the CLI resumes by `loopId`, with
 `invocationLost: true` unless a native Claude session ID is supplied. With

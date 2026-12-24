@@ -68,7 +68,7 @@ const capabilities: HostCapabilities = {
 class ScriptedInvocation implements InvocationHandle {
   readonly invocationId = randomUUID();
   readonly sessionId = randomUUID();
-  readonly pid = 0;
+  readonly pid = 99999999;
 
   write(): void {}
 
@@ -152,16 +152,14 @@ test("real LoopForge MCP keeps workspace continuity across a fresh round", { ski
     await supervisor.start({
       loopId,
       task: "Create one marker, then continue to a second round.",
-      maxRounds: 2,
     });
     writeFileSync(path.join(project, "round-one.txt"), "ROUND_ONE_DONE", "utf8");
 
     const decision = await supervisor.handleAgentToolCall("loopforge_next", {
       submissionHandle: submissionHandle(host),
       evaluation: {
-        outcome: "partial",
+        decision: "continue",
         output_summary: "Created and checked the Round 1 marker.",
-        should_continue: true,
         next_context: "fresh_invocation",
         memory_patch: { upsert: [], remove: [] },
       },
@@ -198,14 +196,13 @@ test("real LoopForge L1 same_invocation prompt stays in the current host invocat
   const audit: Array<Record<string, unknown>> = [];
   const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace: project, onAudit: (event) => audit.push(event) });
   try {
-    await supervisor.start({ loopId, task: "Make progress through two rounds.", maxRounds: 2 });
+    await supervisor.start({ loopId, task: "Make progress through two rounds." });
     const originalInvocationId = supervisor.activeInvocationId;
     const result = await supervisor.handleAgentToolCall("loopforge_next", {
       submissionHandle: submissionHandle(host),
       evaluation: {
-        outcome: "partial",
+        decision: "continue",
         output_summary: "Round 1 is committed; continue in the current conversation.",
-        should_continue: true,
         next_context: "same_invocation",
         memory_patch: { upsert: [], remove: [] },
       },
@@ -240,7 +237,7 @@ test("real LoopForge operator answer refreshes L2 in place and the new handle co
   const host = new ScriptedHost();
   const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace: project });
   try {
-    await supervisor.start({ loopId, task: "Ask for operator guidance.", maxRounds: 2 });
+    await supervisor.start({ loopId, task: "Ask for operator guidance." });
     assert.match(host.starts[0]?.bridge?.instructions ?? "", /g-[a-f0-9]+/);
     const initialHandle = submissionHandle(host);
     const requested = await supervisor.handleAgentToolCall("loopforge_operator_assist", {
@@ -272,7 +269,7 @@ test("real LoopForge operator answer refreshes L2 in place and the new handle co
       assert.notDeepEqual(handle, initialHandle);
       const completed = await supervisor.handleAgentToolCall("loopforge_next", {
         submissionHandle: handle,
-        evaluation: { outcome: "success", should_continue: false, memory_patch: {} },
+        evaluation: { decision: "complete", memory_patch: {} },
       });
       assert.equal(completed.kind, "terminal");
       assert.equal(JSON.parse(completed.result.content?.[0]?.text ?? "{}").stopReason, "completed");
@@ -291,7 +288,7 @@ test("real LoopForge pause and resume redeliver the same held round", { skip: li
   const firstHost = new ScriptedHost();
   const firstSupervisor = new LoopForgeSupervisor({ host: firstHost, loopforge: firstClient, workspace: project });
   try {
-    await firstSupervisor.start({ loopId, task: "Pause before doing any work.", maxRounds: 2 });
+    await firstSupervisor.start({ loopId, task: "Pause before doing any work." });
     const firstPrompt = firstHost.starts[0]?.prompt;
     const paused = await firstSupervisor.pause();
     assert.ok(paused);
@@ -360,7 +357,9 @@ test("a refused transcript leaves a paused Dream recoverable without a round or 
     assert.equal(state.session.entry.loop_lineage.round_snapshot.attempt, 1);
     assert.deepEqual(state.rounds, []);
     await retry.resume({ loopId, invocationLost: true });
-    assert.match(retryHost.starts[0]!.prompt, /Retain stable ordering/);
+    assert.doesNotMatch(retryHost.starts[0]!.prompt, /Retain stable ordering/);
+    const memory = await third.callTool("loopforge_status", { loopId, view: "memory", memoryId: "order" });
+    assert.match(JSON.stringify(memory.content), /Retain stable ordering/);
     assert.equal(retryHost.starts[0]!.metadata.round, 1);
     assert.equal(readFileSync(path.join(project, "marker"), "utf8"), "before pause");
   } finally {
@@ -408,7 +407,7 @@ test("a late startup error cannot pause a newer live transaction in real MCP", {
     assert.deepEqual(current.submissionHandle, revised);
     assert.deepEqual((await inspect(project, loopId)).rounds, []);
     const finish = await core.callTool("loopforge_next", { submissionHandle: revised,
-      evaluation: { outcome: "success", should_continue: false, memory_patch: {} } });
+      evaluation: { decision: "complete", memory_patch: {} } });
     assert.equal(JSON.parse(finish.content![0]!.text!).stopReason, "completed");
     assert.deepEqual((await inspect(project, loopId)).rounds, [1]);
   } finally {
@@ -434,7 +433,7 @@ test("failed fresh host delivery pauses the new attempt and never re-submits the
     await initial.start({ loopId, task: "Verify delivery." });
     await assert.rejects(initial.handleAgentToolCall("loopforge_next", {
       submissionHandle: submissionHandle(host),
-      evaluation: { outcome: "partial", should_continue: true, next_context: "fresh_invocation", memory_patch: {} },
+      evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} },
     }), /Session confirmation timed out.*paused the undelivered prompt/);
     assert.equal(initial.activeInvocation, undefined);
     await first.close();
@@ -462,7 +461,6 @@ test("resume reconciles a committed round when its MCP response is lost", { skip
     const started = await initialClient.callTool("loopforge_start", {
       loopId,
       task: "Commit Round 1 and continue to Round 2.",
-      maxRounds: 2,
     });
     const startedPrompt = classifyLoopForgeNextResult(started);
     assert.equal(startedPrompt.kind, "prompt");
@@ -472,9 +470,8 @@ test("resume reconciles a committed round when its MCP response is lost", { skip
     await assert.rejects(() => bridge.callAgentTool("loopforge_next", {
       submissionHandle: startedPrompt.metadata.submissionHandle,
       evaluation: {
-        outcome: "partial",
+        decision: "continue",
         output_summary: "Round 1 was committed; the MCP response was intentionally lost.",
-        should_continue: true,
         next_context: "fresh_invocation",
         memory_patch: { upsert: [], remove: [] },
       },
@@ -519,7 +516,6 @@ test("resume surfaces a committed terminal result without starting another Agent
     const started = await initialClient.callTool("loopforge_start", {
       loopId,
       task: "Complete this final-round recovery check.",
-      maxRounds: 1,
     });
     const startedPrompt = classifyLoopForgeNextResult(started);
     assert.equal(startedPrompt.kind, "prompt");
@@ -529,9 +525,8 @@ test("resume surfaces a committed terminal result without starting another Agent
     await assert.rejects(() => bridge.callAgentTool("loopforge_next", {
       submissionHandle: startedPrompt.metadata.submissionHandle,
       evaluation: {
-        outcome: "success",
+        decision: "complete",
         output_summary: "The final-round recovery check is complete.",
-        should_continue: false,
         memory_patch: { upsert: [], remove: [] },
       },
     }), /Simulated adapter loss/);
@@ -564,6 +559,168 @@ test("resume surfaces a committed terminal result without starting another Agent
     await supervisor?.stop("adapter_error").catch(() => undefined);
     await resumedClient?.close().catch(() => undefined);
     await initialClient.close().catch(() => undefined);
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  }
+});
+
+class ControlledHost extends ScriptedHost {
+  compact: (() => Promise<string>) | undefined;
+  beforeDelivery: ((input: InvocationInput) => void) | undefined;
+  override async probe() { return { ...capabilities, controlledHandoff: true }; }
+  busy = false;
+  freezeIdle(): void { if (this.busy) throw new Error("In flight"); }
+  override async startInvocation(input: InvocationInput) {
+    const next = await super.startInvocation(input);
+    this.beforeDelivery?.(input);
+    assert.ok(input.onDelivered);
+    await input.onDelivered(next);
+    return next;
+  }
+  updatePrompt(_: InvocationHandle, prompt: import("../../src/host/contracts.js").HeldPrompt) {
+    assert.equal(typeof prompt, "function");
+    this.compact = prompt as () => Promise<string>;
+  }
+}
+
+async function live(core: StdioMcpClient, loopId: string) {
+  const status = await core.callTool("loopforge_status", { loopId, view: "handle" });
+  return JSON.parse(status.content![0]!.text!).submissionHandle;
+}
+
+test("controlled L2 and L1 same-round restart, compact reads, stale peer and lost activation reply",
+  { skip: lifecycleE2eSkip }, async () => {
+  const project = workspace(), loopId = randomUUID();
+  const core = client(project), outsider = client(project);
+  const host = new ControlledHost();
+  const supervisor = new LoopForgeSupervisor({ host, loopforge: core, workspace: project });
+  const request = core.hostRequest.bind(core);
+  let drop = false;
+  core.hostRequest = async command => {
+    const reply = await request(command);
+    if (drop && command.action === "activate") { drop = false; throw new Error("lost confirmation"); }
+    return reply;
+  };
+  try {
+    await supervisor.start({ loopId, task: "Continue the unfinished analysis." });
+    const first = await live(core, loopId);
+    const oldCompact = host.compact!;
+    assert.match(await oldCompact(), /unfinished analysis/);
+    assert.match(await oldCompact(), /unfinished analysis/);
+    assert.deepEqual(await live(core, loopId), first);
+    const previous = (await request({ action: "inspect", loopId })).control as Record<string, unknown>;
+    drop = true;
+    const restart = await supervisor.handleAgentToolCall("loopforge_restart_held", { submissionHandle: first });
+    assert.equal(restart.kind, "handoff");
+    assert.equal(host.starts[1]!.metadata.contextReason, "agent_restart_held");
+    await assert.rejects(oldCompact(), /inactive/);
+    const second = await live(core, loopId);
+    assert.equal(second.roundId, first.roundId);
+    assert.notEqual(second.transactionId, first.transactionId);
+    await assert.rejects(supervisor.handleAgentToolCall("loopforge_restart_held", { submissionHandle: first }), /stale/);
+    await assert.rejects(outsider.callTool("loopforge_resume", { loopId }), /Inactive host/);
+    // Supply a current work handle but the old transport ownership.
+    const stale = core as unknown as { generation: number; instanceId: string };
+    const generation = stale.generation, instanceId = stale.instanceId;
+    stale.generation = Number(previous.generation);
+    stale.instanceId = (previous.instance as { instanceId: string }).instanceId;
+    try {
+      for (const name of ["next", "dream", "checkpoint", "operator_assist", "pause", "stop"]) {
+        await assert.rejects(core.callTool("loopforge_" + name, name === "stop" || name === "pause" ?
+          { sessionId: second.sessionId } : { submissionHandle: second }), /Inactive host/);
+      }
+    } finally { stale.generation = generation; stale.instanceId = instanceId; }
+    const submit = await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: second,
+      evaluation: { decision: "continue", next_context: "same_invocation", output_summary: "Incomplete analysis.", memory_patch: {} } });
+    assert.equal(submit.kind, "deliver");
+    assert.match(await host.compact!(), /unfinished analysis/);
+    await supervisor.handleAgentToolCall("loopforge_restart_held", { submissionHandle: await live(core, loopId) });
+    assert.equal(host.starts[2]!.metadata.level, "l2");
+    assert.equal(host.starts[2]!.metadata.round, 2);
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1]);
+  } finally {
+    await supervisor.stop().catch(() => undefined);
+    await Promise.all([core.close(), outsider.close()]);
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  }
+});
+
+test("trusted answer order, early and duplicate requests, cancellation and revision during handoff",
+  { skip: lifecycleE2eSkip }, async () => {
+  const project = workspace(), loopId = randomUUID();
+  const core = client(project), host = new ControlledHost();
+  const supervisor = new LoopForgeSupervisor({ host, loopforge: core, workspace: project, trustedRequests: true });
+  const input = (id: string) => ({ sourceKey: { source: "desk", messageId: id, revision: "1" },
+    requestId: id, original: "Check " + id, relation: { kind: "new" as const } });
+  const preference = async (operation: string) => supervisor.handleAgentToolCall("loopforge_defer_restart",
+    { operation, submissionHandle: await live(core, loopId) });
+  try {
+    await supervisor.start({ loopId, task: "Handle incoming edits." });
+    await supervisor.receiveRequest(input("Q17"), 1);
+    await preference("reserve");
+    await supervisor.receiveRequest(input("Q18"), 2);
+    await supervisor.confirmAnswer({ requestId: "Q17", source: "desk", sequence: 3 });
+    await supervisor.receiveRequest(input("Q18"), 4);
+    await supervisor.receiveRequest({ ...input("extra"), relation: { kind: "supplement", target: input("Q17").sourceKey } }, 5);
+    assert.equal(host.starts.length, 1);
+    host.busy = true;
+    const queued = await supervisor.receiveRequest(input("Q19"), 6);
+    assert.equal(queued.disposition, "waiting_for_idle");
+    assert.equal(host.starts.length, 1);
+    host.busy = false;
+    assert.equal(await supervisor.resumeDeferred(), true);
+    assert.equal(await supervisor.resumeDeferred(), false);
+    assert.equal(host.starts.length, 2);
+    assert.equal(host.starts[1]!.metadata.contextReason, "next_request");
+    await preference("reserve");
+    await preference("cancel");
+    await supervisor.confirmAnswer({ requestId: "Q19", source: "desk", sequence: 7 });
+    await supervisor.receiveRequest(input("Q20"), 8);
+    assert.equal(host.starts.length, 2);
+    let correction: Promise<unknown> | undefined;
+    host.beforeDelivery = () => {
+      host.beforeDelivery = undefined;
+      correction = supervisor.receiveRequest({ ...input("Q20"), original: "Use corrected data.",
+        sourceKey: { ...input("Q20").sourceKey, revision: "2" },
+        relation: { kind: "replace", target: input("Q20").sourceKey, range: { whole: true } } }, 9);
+    };
+    await assert.rejects(supervisor.handleAgentToolCall("loopforge_restart_held",
+      { submissionHandle: await live(core, loopId) }), /Superseded/);
+    await correction;
+    assert.equal(host.starts.length, 4);
+    assert.match(await host.compact!(), /Use corrected data/);
+    assert.deepEqual((await inspect(project, loopId)).rounds, []);
+  } finally {
+    await supervisor.stop().catch(() => undefined);
+    await core.close();
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  }
+});
+
+test("controlled cold recovery persists generation and original reason across different MCP processes",
+  { skip: lifecycleE2eSkip }, async () => {
+  const project = workspace(), loopId = randomUUID();
+  const core = client(project), next = client(project);
+  const first = new LoopForgeSupervisor({ host: new ControlledHost(), loopforge: core, workspace: project });
+  const host = new ControlledHost();
+  const second = new LoopForgeSupervisor({ host, loopforge: next, workspace: project });
+  try {
+    await first.start({ loopId, task: "Keep the working draft." });
+    await first.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
+      evaluation: { decision: "continue", next_context: "same_invocation", memory_patch: {} } });
+    await first.pause();
+    await core.close();
+    await second.resume({ loopId, invocationLost: true });
+    const state = (await next.hostRequest({ action: "inspect", loopId })).control as Record<string, unknown>;
+    assert.equal(state.generation, 2);
+    assert.equal(state.cause, "lost");
+    assert.equal(state.originalReason, "agent_continuation");
+    assert.equal(host.starts[0]!.metadata.contextReason, "invocation_recovery");
+    assert.match(await host.compact!(), /working draft/);
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1]);
+  } finally {
+    await first.stop().catch(() => undefined);
+    await second.stop().catch(() => undefined);
+    await Promise.all([core.close(), next.close()]);
     rmSync(path.dirname(project), { recursive: true, force: true });
   }
 });

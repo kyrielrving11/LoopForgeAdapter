@@ -12,12 +12,14 @@ export interface McpToolDefinition {
 }
 
 export interface LoopForgeMcpClient {
+  enableHosting?(): Promise<void>;
+  hostRequest?(args: Record<string, unknown>): Promise<Record<string, unknown>>;
   getInstructions?(): string | undefined;
   listTools(): Promise<McpToolDefinition[]>;
   callTool(name: string, args: Record<string, unknown>): Promise<McpToolResult>;
 }
 
-type Handle = { sessionId: string; roundId: string; transactionId: string };
+export type Handle = { sessionId: string; roundId: string; transactionId: string };
 
 export type BridgeCallResult =
   | { kind: "dream_effect"; handle: Handle; result: McpToolResult }
@@ -29,7 +31,7 @@ export type BridgeCallResult =
   | { kind: "error"; result: McpToolResult }
   | { kind: "invalid"; reason: string; result: McpToolResult };
 
-function isHandle(value: unknown): value is Handle {
+export function isHandle(value: unknown): value is Handle {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3) return false;
   return ["sessionId", "roundId", "transactionId"].every((key) => {
     const id = (value as Record<string, unknown>)[key];
@@ -37,7 +39,7 @@ function isHandle(value: unknown): value is Handle {
   });
 }
 
-function singleObject(result: McpToolResult): Record<string, unknown> | undefined {
+export function singleObject(result: McpToolResult): Record<string, unknown> | undefined {
   const item = result.content?.[0];
   if (result.isError || result.content?.length !== 1 || item?.type !== "text" || !item.text) return;
   try {
@@ -74,22 +76,6 @@ export class LoopForgeMcpBridge {
     return reply?.ok === true && reply.sessionId === sessionId && reply.status === "paused";
   }
 
-  /** Plain resume re-delivers an existing prompt after compression. Check the
-   * live handle before entering that lifecycle path and again on the reply. */
-  async redeliverEffect(loopId: string, expected: Handle): Promise<string> {
-    const live = singleObject(await this.client.callTool("loopforge_status", { loopId, view: "handle" }));
-    if (live?.ok !== true || live.loopId !== loopId || live.status !== "running" ||
-        !isDeepStrictEqual(live.submissionHandle, expected)) {
-      throw new Error("Dream no longer identifies a live held prompt");
-    }
-    const reply = classifyLoopForgeNextResult(await this.client.callTool("loopforge_resume", { loopId }));
-    if (reply.kind !== "prompt" || reply.metadata.ok !== true || reply.metadata.loopId !== loopId ||
-        !isDeepStrictEqual(reply.metadata.submissionHandle, expected)) {
-      throw new Error("LoopForge did not re-deliver the expected held prompt");
-    }
-    return reply.prompt;
-  }
-
   async callAgentTool(name: string, args: Record<string, unknown>): Promise<BridgeCallResult> {
     if (isSupervisorOwnedTool(name)) {
       throw new Error(`Supervisor-owned LoopForge tool cannot be called by the Agent: ${name}`);
@@ -106,8 +92,8 @@ export class LoopForgeMcpBridge {
       }
     }
     // A held prompt retains its original contextMode. Re-delivering it is not
-    // another invocation boundary. A retry escalation has a submission receipt
-    // even though it stays in the same round. Never compare transaction IDs:
+    // another invocation boundary. Committed transitions carry a submission
+    // receipt. Never infer a new round from transaction IDs:
     // Dream, instruction edits and operator answers can rotate them.
     const canRedeliver = name === "loopforge_dream" || name === "loopforge_next" ||
       (name === "loopforge_operator_assist" && args.operation === "respond");

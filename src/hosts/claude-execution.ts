@@ -90,11 +90,12 @@ export class ClaudeExecutionBoundary {
     if (!id || !execution || execution.name !== `mcp__${this.bridgeName}__${name}` || this.submitting) {
       throw new Error("LoopForge tool call has no current main-Agent execution admission");
     }
-    if (name === "loopforge_next" && (this.uncontained || this.backgroundTasks.size || this.agents.size || this.tools.size !== 1)) {
+    const boundary = name === "loopforge_next" || name === "loopforge_restart_held";
+    if (boundary && (this.uncontained || this.backgroundTasks.size || this.agents.size || this.tools.size !== 1)) {
       throw new Error(this.submissionBlockers());
     }
     this.admissions.delete(admission!);
-    if (name === "loopforge_next") this.submitting = true;
+    if (boundary) this.submitting = true;
     return () => { this.submitting = false; };
   }
 
@@ -112,6 +113,12 @@ export class ClaudeExecutionBoundary {
     }
     if (this.uncontained) reasons.push("A missing or duplicate execution identity left work uncontained");
     return `Adapter blocked submission before delivery to LoopForge. ${reasons.join(". ")}.`;
+  }
+
+  freezeIdle(): void {
+    if (this.submitting || this.tools.size || !this.canReplace())
+      throw new Error("Cannot switch on a new request while host actions are in flight");
+    this.submitting = true;
   }
 
   canReplace(): boolean {

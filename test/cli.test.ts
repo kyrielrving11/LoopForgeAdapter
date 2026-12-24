@@ -32,7 +32,6 @@ test("CLI builds start input without reinterpreting LoopForge fields", () => wor
     "start",
     "--workspace", directory,
     "--task", "ship the change",
-    "--max-rounds", "4",
     "--constraint", "keep the public API",
     "--criterion", "the check passes",
   ], "linux");
@@ -41,7 +40,6 @@ test("CLI builds start input without reinterpreting LoopForge fields", () => wor
   assert.equal(parsed.command, "start");
   assert.deepEqual(parsed.input, {
     task: "ship the change",
-    maxRounds: 4,
     constraints: ["keep the public API"],
     criteria: ["the check passes"],
   });

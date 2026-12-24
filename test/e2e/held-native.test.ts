@@ -11,12 +11,12 @@ import { LoopForgeSupervisor, type SupervisorAuditEvent } from "../../src/superv
 
 const cli = process.env.LOOPFORGE_CLI;
 const rounds = process.env.CLAUDE_CONTINUITY_STRESS === "1" ? 8 : 2;
-const requests = (rounds - 1) * 4 + 2;
+const requests = (rounds - 1) * 6 + 2;
 const enabled = process.env.CLAUDE_RUNTIME_E2E === "1" && cli && existsSync(cli);
 
 // Real CLI, PTY, bridge, MCP and Vault. Only the provider is scripted. Require
 // the handles to reach the model via tool results, never via supervisor state.
-for (const reuseProcess of [false, true]) test(`held L2 Dream and stale redelivery stay in Claude until a real fresh boundary (${reuseProcess ? "clear" : "restart"})`,
+for (const reuseProcess of [false, true]) test(`Claude receives a held restart and then a fresh successor after Dream and stale redelivery (${reuseProcess ? "clear" : "restart"})`,
   { skip: !enabled, timeout: rounds * 45000 }, async () => {
     const root = mkdtempSync(path.join(tmpdir(), "held-native-"));
     const workspace = path.join(root, "workspace");
@@ -25,22 +25,25 @@ for (const reuseProcess of [false, true]) test(`held L2 Dream and stale redelive
     writeFileSync(path.join(config, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true,
       projects: { [workspace.replaceAll("\\", "/")]: { hasTrustDialogAccepted: true } } }));
     const loopId = "held-native";
-    const tools = ["status", "dream", "next"].map(name => `mcp__loopforge-adapter__loopforge_${name}`);
+    const tools = ["status", "dream", "next", "restart_held"].map(name => `mcp__loopforge-adapter__loopforge_${name}`);
     let step = 0, starts = 0;
     const audit: SupervisorAuditEvent[] = [];
     let original: Record<string, string> | undefined;
     let failure: unknown;
-    const relay = await startAnthropicProbe({ maximumRequests: requests, inspect() {}, measured() {},
+    const relay = await startAnthropicProbe({ maximumRequests: requests * 3, inspect() {}, measured() {},
       localReply(input) {
         try {
           const messages = JSON.stringify(input.messages);
-          const round = Math.floor(step / 4) + 1;
-          const phase = step++ % 4;
-          if (phase === 0) {
+          // Some CLI versions request a title in parallel with the actual turn.
+          if (!input.tools?.length && messages.includes("Write the title")) return { text: "LoopForge" };
+          const round = Math.floor(step / 6) + 1;
+          const phase = step++ % 6;
+          if (phase === 0 || phase === 4) {
             assert.ok(messages.includes("Initial delivery contains prompt text only"));
             assert.ok(!messages.includes("transactionId") && !messages.includes("local_tool_"));
             assert.ok(messages.includes(`LoopForge Round ${round}`));
-            if (round > 1) assert.ok(messages.includes(`SAMPLE_REVISION_${round - 1}_END`));
+            if (phase === 4) assert.ok(messages.includes(`SAMPLE_REVISION_${round}_END`));
+            else if (round > 1) assert.ok(messages.includes(`SAMPLE_REVISION_${round - 1}_END`));
           }
           const tool = (index: number, args: Record<string, unknown>) => {
             const name = tools[index]!;
@@ -54,22 +57,23 @@ for (const reuseProcess of [false, true]) test(`held L2 Dream and stale redelive
             return JSON.parse(match[1]!) as Record<string, string>;
           };
           const submit = (submissionHandle: unknown) => tool(2, { submissionHandle, evaluation: {
-            outcome: "partial", should_continue: true, next_context: "fresh_invocation", memory_patch: {},
+            decision: "continue", next_context: "fresh_invocation", memory_patch: {},
           } });
-          if (phase === 0) return tool(0, { loopId, view: "handle" });
+          if (phase === 0 || phase === 4) return tool(0, { loopId, view: "handle" });
           if (round === rounds) return tool(2, { submissionHandle: current(), evaluation: {
-            outcome: "success", should_continue: false, memory_patch: {},
+            decision: "complete", memory_patch: {},
           } });
           const revision = `SAMPLE_REVISION_${round}_END`;
           if (phase === 1) {
             original = current();
             return tool(1, { submissionHandle: original, delivery: "full",
-              memory_patch: { upsert: [{ id: "sample", text: revision }] } });
+              memory_patch: { upsert: [{ id: "sample", text: revision }], expand: ["sample"] } });
           }
+          if (phase === 5) return submit(current());
           assert.ok(messages.includes(original!.transactionId!));
           assert.ok(messages.includes(revision));
           assert.notEqual(current().transactionId, original!.transactionId);
-          return submit(phase === 2 ? original : current());
+          return phase === 2 ? submit(original) : tool(3, { submissionHandle: current() });
         } catch (error) { failure = error; throw error; }
       },
     });
@@ -92,13 +96,13 @@ for (const reuseProcess of [false, true]) test(`held L2 Dream and stale redelive
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await supervisor.start({ task: "Check the sample revision.", loopId, maxRounds: rounds });
+      await supervisor.start({ task: "Check the sample revision.", loopId });
       const text = await Promise.race([terminal, relay.failed, new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`stopped after request ${step}`)), rounds * 30000);
       })]);
       assert.equal(JSON.parse(text).stopReason, "completed");
       assert.equal(step, requests);
-      assert.equal(starts, reuseProcess ? 1 : rounds);
+      assert.equal(starts, reuseProcess ? 1 : 2 * rounds - 1);
       assert.deepEqual(audit.filter(e => e.type === "next_result").map(e => [e.route, e.sessionChanged]),
         [...Array.from({ length: rounds - 1 }, () => [["deliver", false], ["handoff", true]]).flat(),
           ["terminal", undefined]]);

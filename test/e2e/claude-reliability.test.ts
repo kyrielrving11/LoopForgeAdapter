@@ -28,7 +28,7 @@ for (const status of cases.filter(value => value !== "SIGTERM" || process.platfo
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   const address = upstream.address(); assert.ok(address && typeof address !== "string");
   const relay = await startAnthropicProbe({ maximumRequests: 2, maximumOutputTokens: 32768,
-    inspect() { requests++; }, measured() {}, localReply() { return { text: "The native turn ended without a LoopForge submission." }; },
+    inspect(input) { if (input.tools?.length || !JSON.stringify(input.messages).includes("Write the title")) requests++; }, measured() {}, localReply() { return { text: "The native turn ended without a LoopForge submission." }; },
   });
   const child = spawn(process.execPath, [fileURLToPath(new URL("../../src/cli.js", import.meta.url)), "start", "--workspace", workspace, "--task", "transport-only test",
     ...(status === "timeout" ? ["--timeout-seconds", "1"] : []),

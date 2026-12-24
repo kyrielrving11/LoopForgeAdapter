@@ -2,6 +2,8 @@
 export const HOST_ADMISSION_FIELD = "__loopforge_adapter_admission";
 
 export interface HostCapabilities {
+  /** Holds all execution until onDelivered succeeds. */
+  controlledHandoff?: boolean;
   cleanConversation: boolean;
   interactiveTransport: boolean;
   roundMetadataDelivery: boolean;
@@ -16,6 +18,7 @@ export interface HostCapabilities {
 }
 
 export interface InvocationInput {
+  onDelivered?: (candidate: InvocationHandle) => Promise<void>;
   prompt: string;
   metadata: Record<string, unknown>;
   workspace: string;
@@ -69,6 +72,9 @@ export interface HostDriver {
   stopInvocation(handle: InvocationHandle, reason: InvocationStopReason): Promise<void>;
   /** Validate one-use execution ownership before forwarding; release on reply. */
   beginToolCall?(handle: InvocationHandle, name: string, admission?: string): () => void;
+  /** Block new work for a trusted event that arrives outside a tool call.
+   * Refuse while work is in flight. Replacement retires this boundary. */
+  freezeIdle?(handle: InvocationHandle): void;
   /** Replace the volatile held prompt used if this session is compacted. */
   updatePrompt?(handle: InvocationHandle, prompt: HeldPrompt): void;
   /** Retire the old context and confirm the replacement session and input. */

@@ -14,10 +14,9 @@ a second history store.
 
 Requirements: Node.js >=18, a working local Claude Code >=2.1.323 installation,
 an interactive terminal and a separately installed/built LoopForge runtime.
-LoopForge 4.1.7 (`fe0dfd5`) and Claude Code 2.1.332 passed MCP lifecycle
-and native held-round tests on Windows (Node.js 24.16.0) and Linux
-(Debian Bookworm container, Node.js 18.20.8) with a scripted local model
-provider. Install dependencies on each platform with `npm ci` because
+Use LoopForge 4.2.0 with the B5 private control protocol. Native tests
+use Claude Code 2.1.353 on Windows with Node.js 24.16.0 and a scripted
+local provider. Install dependencies on each platform with `npm ci` because
 `node-pty` uses native binaries. Check the Node.js requirement of your
 Claude Code installer separately.
 
@@ -54,13 +53,16 @@ return through the MCP tool result to the same Claude session. Only
 `fresh_invocation` (L2) creates a clean model session; LoopForge determines
 that boundary from the submitted `next_context` and loop state. A full Dream,
 an operator answer or a `next` redelivery can retain the held prompt's L2
-label. These refresh the prompt in the current session. A rejection that
-escalates to a fresh attempt still replaces the session.
+label. These refresh the prompt in the current session. Rejection count
+never forces a new session. Use `loopforge_restart_held` with the current
+submission handle for a new conversation within the same attempt.
+Each native compact event triggers a fresh read of current work.
 
 Startup and replacement also wait for Claude's `UserPromptSubmit` hook to
 confirm the exact prompt digest. Tools stay closed until confirmation; a
-missing or mismatched receipt cannot silently complete delivery. The digest
-is kept only in memory and does not enter LoopForge history.
+missing or mismatched receipt cannot silently complete delivery. The core
+stores the operation, generation, native identity and prompt digest with
+held session state. The private control credential stays in memory.
 
 The workspace and installed skill files remain available. A clean invocation
 does not replay previous dialogue, tool outputs or uncommitted reasoning; an

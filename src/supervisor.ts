@@ -1,4 +1,8 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { Handoff, type Work } from "./mcp/handoff.js";
+import { restoreCurrent } from "./mcp/restore.js";
+import { RequestBoundary, type AnswerReceipt, type TrustedRequest } from "./request-boundary.js";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput } from "./host/contracts.js";
@@ -29,6 +33,8 @@ export type AgentToolResult =
   | { kind: "terminal"; previousInvocationId: string; result: McpToolResult };
 
 export interface SupervisorOptions {
+  /** Trusted embedding only. CLI input and model reports are not receipts. */
+  trustedRequests?: boolean;
   host: HostDriver;
   loopforge: LoopForgeMcpClient;
   workspace: string;
@@ -68,6 +74,9 @@ export interface SupervisorAuditEvent {
  * prompt facts; the host remains authoritative for the Agent process.
  */
 export class LoopForgeSupervisor {
+  private handoff: Handoff | undefined;
+  private requests: RequestBoundary | undefined;
+  private readonly trustedRequests: boolean;
   private readonly bridge: LoopForgeMcpBridge;
   private readonly host: HostDriver;
   private readonly loopforge: LoopForgeMcpClient;
@@ -89,6 +98,7 @@ export class LoopForgeSupervisor {
 
   constructor(options: SupervisorOptions) {
     this.host = options.host;
+    this.trustedRequests = options.trustedRequests === true;
     this.loopforge = options.loopforge;
     this.bridge = new LoopForgeMcpBridge(options.loopforge);
     this.workspace = options.workspace;
@@ -142,6 +152,17 @@ export class LoopForgeSupervisor {
       if (!current || current.invocationId !== invocationId) throw new Error("Agent invocation is inactive or stale");
       const release = this.host.beginToolCall?.(current, name, admission);
       try {
+        if (this.handoff) await this.handoff.verify(current);
+        if (name === "loopforge_restart_held" || name === "loopforge_defer_restart") {
+          const deferred = name === "loopforge_defer_restart";
+          if (!this.handoff || !isDeepStrictEqual(args.submissionHandle, this.handoff.held) ||
+              Object.keys(args).length !== (deferred ? 2 : 1)) throw new Error("Invalid or stale restart request");
+          if (!deferred) return await this.restart(current, "agent_restart_held");
+          if (!this.requests) throw new Error("Trusted request receipts unavailable");
+          this.requests.preference(args.operation);
+          return { kind: "deliver", invocationId: current.invocationId, result: { content: [{ type: "text",
+            text: JSON.stringify({ ok: true, operation: args.operation, lifetime: "supervisor session" }) }] } };
+        }
         const decision = await this.bridge.callAgentTool(name, args);
         const result = await this.applyAgentDecision(current, decision);
         if (name === "loopforge_next") this.auditNextResult(current, args, decision, result);
@@ -161,7 +182,9 @@ export class LoopForgeSupervisor {
       if (!current) return;
       await this.host.stopInvocation(current, reason);
       this.active = undefined;
+      this.requests = undefined;
       await this.activeControl?.close();
+      await this.handoff?.release();
       this.activeControl = undefined;
       this.activeSessionId = undefined;
       this.activeLoopId = undefined;
@@ -179,6 +202,7 @@ export class LoopForgeSupervisor {
       this.activeControl = undefined;
       this.activeSessionId = undefined;
       this.activeLoopId = undefined;
+      this.requests = undefined;
       return this.loopforge.callTool("loopforge_pause", { sessionId });
     });
   }
@@ -202,6 +226,17 @@ export class LoopForgeSupervisor {
         claudeResumeUsed: false,
         claudeResumeRequested: this.resumeSessionId !== undefined,
       });
+      if (this.capabilities?.controlledHandoff) {
+        if (!this.loopforge.enableHosting || !this.loopforge.hostRequest || !this.host.updatePrompt)
+          throw new Error("Controlled delivery requires host control and compact recovery");
+        if (this.trustedRequests && !this.host.freezeIdle) throw new Error("Missing trusted idle barrier");
+        await this.loopforge.enableHosting();
+        if (tool === "loopforge_resume") {
+          if (typeof args.loopId !== "string") throw new Error("Missing loopId");
+          this.handoff = new Handoff(this.loopforge, args.loopId);
+          await this.handoff.reconnect(this.resumeSessionId);
+        }
+      } else if (this.trustedRequests) throw new Error("Trusted requests require controlled handoff");
       const result = await this.loopforge.callTool(tool, args);
       const classification = classifyLoopForgePromptResult(result);
       if (classification.kind === "error" && classification.code === "lease_conflict") {
@@ -222,13 +257,139 @@ export class LoopForgeSupervisor {
         if (this.resumeSessionId && fresh) {
           throw new Error("Cannot resume a Claude transcript for a fresh_invocation prompt; omit --claude-session-id and let LoopForge start a clean session");
         }
-        const invocation = await this.startHost(classification.prompt, classification.metadata, this.resumeSessionId);
+        let invocation: InvocationHandle;
+        if (this.capabilities?.controlledHandoff) {
+          const loopId = this.loopIdFrom(classification.metadata);
+          if (!loopId) throw new Error("Missing LoopForge identity");
+          if (tool === "loopforge_start") this.handoff = new Handoff(this.loopforge, loopId);
+          if (this.trustedRequests) this.requests = new RequestBoundary();
+          invocation = await this.install(await this.handoff!.prepare(classification.metadata.submissionHandle,
+            tool === "loopforge_start" ? "start" : invocationLost ? "lost" :
+              classification.metadata.contextReason === "recovery_redo" ? "redo" : fresh ? "successor" : "resume"),
+            undefined, this.resumeSessionId);
+        } else invocation = await this.startHost(classification.prompt, classification.metadata, this.resumeSessionId);
         this.auditPrompt(tool, classification.metadata, classification.prompt, invocationLost);
         return invocation;
       } catch (error) {
         return this.failDelivery(classification.metadata, error);
       }
     });
+  }
+
+  /** The embedding delivers the returned work to the existing invocation
+   * when no replacement was requested. This API is never a model tool. */
+  receiveRequest(input: TrustedRequest, sequence: number): Promise<
+    { disposition: "delivered" | "waiting_for_idle"; incoming: Work["incoming"] } |
+    { disposition: "in_place"; work: Work }
+  > {
+    const message = structuredClone(input);
+    const handoff = this.handoff;
+    const requests = this.requests;
+    if (!handoff || !requests) return Promise.reject(new Error("Trusted input channel unavailable"));
+    requests.check(sequence);
+    handoff.invalidateCandidate();
+    return this.runExclusive(async () => {
+      if (this.handoff !== handoff || this.requests !== requests) throw new Error("Inactive input channel");
+      requests.check(sequence);
+      const work = await handoff.receive(message);
+      const due = requests.record(message, sequence, work.incoming?.status === "stored");
+      if (!this.active) {
+        // A revision invalidated the candidate while the old host was frozen.
+        await this.install(await handoff.prepare(handoff.held, "next_request"));
+        requests.consumed();
+        return { disposition: "delivered", incoming: work.incoming };
+      }
+      this.refresh(this.active, work.submissionHandle);
+      if (!due) return { disposition: "in_place", work };
+      const switched = await this.switchIfIdle();
+      return { disposition: switched ? "delivered" : "waiting_for_idle", incoming: work.incoming };
+    });
+  }
+
+  /** Retry the outstanding switch after native tools drain. No input replay. */
+  resumeDeferred(): Promise<boolean> {
+    return this.runExclusive(() => this.switchIfIdle());
+  }
+
+  private async switchIfIdle(): Promise<boolean> {
+    const requests = this.requests;
+    if (!requests?.due || !this.active) return false;
+    try { this.host.freezeIdle!(this.active); }
+    catch { return false; }
+    await this.restart(this.active, "next_request");
+    requests.consumed();
+    return true;
+  }
+
+  confirmAnswer(receipt: AnswerReceipt): Promise<void> {
+    const event = { ...receipt };
+    return this.runExclusive(async () => {
+      if (!this.requests) throw new Error("Trusted answer receipts unavailable");
+      this.requests.confirm(event);
+    });
+  }
+
+  private refresh(invocation: InvocationHandle, version: unknown): void {
+    const owner = this.handoff!;
+    owner.track(version);
+    const expected = owner.held;
+    this.host.updatePrompt!(invocation, () => this.runExclusive(async () => {
+      if (invocation !== this.active || this.handoff !== owner || owner.held !== expected)
+        throw new Error("Compact from an inactive invocation");
+      await owner.verify(invocation);
+      const prompt = await restoreCurrent(this.loopforge, owner.loopId, expected);
+      await owner.verify(invocation);
+      return prompt;
+    }));
+  }
+
+  private async restart(current: InvocationHandle, cause: "agent_restart_held" | "next_request" | "successor" | "redo",
+      result: McpToolResult = { content: [] }): Promise<AgentToolResult> {
+    const owner = this.handoff!;
+    try {
+      const prepared = await owner.prepare(owner.held, cause);
+      const next = await this.install(prepared, current);
+      return { kind: "handoff", previousInvocationId: current.invocationId,
+        replacementInvocationId: next.invocationId, result };
+    } catch (error) {
+      if (this.active === current) {
+        this.active = undefined;
+        await this.host.stopInvocation(current, "adapter_error").catch(() => undefined);
+        await this.activeControl?.close().catch(() => undefined);
+        this.activeControl = undefined;
+      }
+      throw error;
+    }
+  }
+
+  private async install(prepared: Awaited<ReturnType<Handoff["prepare"]>>, previous?: InvocationHandle,
+      resumeSessionId?: string): Promise<InvocationHandle> {
+    const reuse = previous && this.host.replaceInvocation && this.activeControl && this.activeControlEndpoint;
+    if (previous && !reuse) {
+      await this.host.stopInvocation(previous, "fresh_invocation");
+      this.active = undefined;
+      await this.activeControl?.close();
+      this.activeControl = undefined;
+    }
+    const control = reuse ? { server: this.activeControl!, endpoint: reuse } : await this.openControl();
+    const input = { ...this.inputFor(prepared.prompt, prepared.metadata, control, resumeSessionId),
+      onDelivered: prepared.onDelivered };
+    let next: InvocationHandle | undefined;
+    try {
+      next = reuse ? await this.host.replaceInvocation!(previous!, input) : await this.host.startInvocation(input);
+      if (!prepared.confirmed(next)) throw new Error("Missing native prompt delivery confirmation");
+      this.active = next;
+      this.activeControl = control.server;
+      this.activeControlEndpoint = control.endpoint;
+      this.activeSessionId = this.sessionIdFrom(prepared.metadata);
+      this.activeLoopId = prepared.metadata.loopId;
+      this.refresh(next, this.handoff!.held);
+      return next;
+    } catch (error) {
+      if (next) await this.host.stopInvocation(next, "adapter_error");
+      await control.server.close().catch(() => undefined);
+      throw error;
+    }
   }
 
   private async startHost(prompt: string, metadata: Record<string, unknown>, resumeSessionId?: string): Promise<InvocationHandle> {
@@ -248,6 +409,10 @@ export class LoopForgeSupervisor {
   }
 
   private async failDelivery(metadata: Record<string, unknown>, cause: unknown): Promise<never> {
+    if (this.handoff) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`Host delivery unconfirmed for ${this.handoff.loopId}. ${detail}. Reconcile before executing.`, { cause });
+    }
     const paused = await this.bridge.pauseFailedDelivery(metadata).catch(() => false);
     const loopId = this.loopIdFrom(metadata);
     const state = paused
@@ -295,25 +460,34 @@ export class LoopForgeSupervisor {
     switch (decision.kind) {
       case "dream_effect": {
         const { handle } = decision;
+        if (this.handoff) {
+          this.refresh(current, handle);
+          return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
+        }
         this.host.updatePrompt?.(current, () => this.runExclusive(async () => {
           if (this.active !== current || !this.activeLoopId || this.activeSessionId !== handle.sessionId) {
             throw new Error("Dream belongs to an inactive invocation");
           }
-          return this.bridge.redeliverEffect(this.activeLoopId, handle);
+          return restoreCurrent(this.loopforge, this.activeLoopId, handle);
         }));
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       }
       case "forward":
-        if (decision.classification) this.host.updatePrompt?.(current, decision.classification.prompt);
+        if (decision.classification) {
+          if (this.handoff) this.refresh(current, decision.classification.metadata.submissionHandle);
+          else this.host.updatePrompt?.(current, decision.classification.prompt);
+        }
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       case "error":
       case "invalid":
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       case "same_invocation":
       case "same_round_retry":
-        this.host.updatePrompt?.(current, decision.classification.prompt);
+        if (this.handoff) this.refresh(current, decision.classification.metadata.submissionHandle);
+        else this.host.updatePrompt?.(current, decision.classification.prompt);
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       case "terminal":
+        this.requests = undefined;
         await this.host.stopInvocation(current, "terminal");
         this.active = undefined;
         await this.activeControl?.close();
@@ -323,6 +497,12 @@ export class LoopForgeSupervisor {
         this.onTerminalResult?.(decision.result);
         return { kind: "terminal", previousInvocationId: current.invocationId, result: decision.result };
       case "fresh_invocation": {
+        if (this.handoff) {
+          const metadata = decision.classification.metadata;
+          const cause = metadata.contextReason === "recovery_redo" ? "redo" : "successor";
+          this.handoff.track(metadata.submissionHandle);
+          return this.restart(current, cause, decision.result);
+        }
         if (this.host.replaceInvocation && this.activeControl && this.activeControlEndpoint) {
           try {
             this.host.updatePrompt?.(current, decision.classification.prompt);
@@ -451,7 +631,20 @@ export class LoopForgeSupervisor {
 
   private async handleControlRequest(request: BridgeControlRequest): Promise<BridgeControlResponse> {
     if (request.type === "list_tools") {
-      return { type: "list_tools_result", requestId: request.requestId, tools: await this.bridge.listAgentTools() };
+      const tools = await this.bridge.listAgentTools();
+      const schema = tools.find(t => t.name === "loopforge_next")?.inputSchema as
+        { properties?: { submissionHandle?: unknown } } | undefined;
+      const submissionHandle = schema?.properties?.submissionHandle;
+      if (this.handoff && submissionHandle) {
+        tools.push({ name: "loopforge_restart_held",
+          description: "Open a clean conversation now for this same held work. No submission, retry or new round.",
+          inputSchema: { type: "object", properties: { submissionHandle }, required: ["submissionHandle"], additionalProperties: false } });
+        if (this.requests) tools.push({ name: "loopforge_defer_restart",
+          description: "Reserve a clean conversation for the first distinct request after confirmed reply, or cancel. This supervisor session only.",
+          inputSchema: { type: "object", properties: { submissionHandle, operation: { type: "string", enum: ["reserve", "cancel"] } },
+            required: ["submissionHandle", "operation"], additionalProperties: false } });
+      }
+      return { type: "list_tools_result", requestId: request.requestId, tools };
     }
     const decision = await this.handleAgentToolCall(request.name, request.args, request.admission);
     return {

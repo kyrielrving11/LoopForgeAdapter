@@ -219,3 +219,19 @@ for (const startFirst of [true, false]) test(`async Agent requires its own stop 
   boundary.begin("loopforge_next", token)();
   assert.equal(boundary.canReplace(), true);
 });
+
+test("agent and trusted request switches cannot cross a running tool", () => {
+  const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+  boundary.preTool(event("PreToolUse", "work", "Write"));
+  assert.throws(() => boundary.freezeIdle(), /in flight/);
+  const name = "mcp__loopforge-adapter__loopforge_restart_held";
+  const token = admission(boundary.preTool(event("PreToolUse", "switch", name)));
+  assert.throws(() => boundary.begin("loopforge_restart_held", token), /must finish/);
+  boundary.observe(event("PostToolUse", "work", "Write"));
+  const release = boundary.begin("loopforge_restart_held", token);
+  assert.ok(boundary.preTool(event("PreToolUse", "late", "Bash")).hookSpecificOutput);
+  release();
+  boundary.observe(event("PostToolUse", "switch", name));
+  boundary.freezeIdle();
+  assert.ok(boundary.preTool(event("PreToolUse", "later", "Bash")).hookSpecificOutput);
+});

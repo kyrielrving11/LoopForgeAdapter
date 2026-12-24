@@ -15,8 +15,13 @@ class FakePty implements PtyProcess {
   readonly listeners: Array<(data: string) => void> = [];
   emitExit = true;
   destroyed = false;
+  exitsEmitted = 0;
   write(data: string): void { this.writes.push(data); }
-  kill(): void { if (this.emitExit) for (const listener of this.exits) listener({ exitCode: 0 }); }
+  kill(): void {
+    if (!this.emitExit) return;
+    this.exitsEmitted++;
+    for (const listener of this.exits) listener({ exitCode: 0 });
+  }
   destroy(): void { this.destroyed = true; }
   onData(listener: (data: string) => void) { this.listeners.push(listener); return { dispose() {} }; }
   onExit(listener: (event: { exitCode: number }) => void) { this.exits.push(listener); return { dispose() {} }; }
@@ -213,6 +218,7 @@ test("Claude never confirms a resume with an unpublished bridge list and cleans 
     metadata: { contextMode: "same_invocation", contextReason: "test" },
     bridge: { serverName: "loopforge-adapter", command: process.execPath, args: ["bridge"], env: {} } }), /resume session confirmation timed out/);
   assert.equal(await pending, null);
+  assert.equal(pty.exitsEmitted, 1);
   assert.equal(pty.destroyed, true);
   assert.deepEqual(pty.writes, []);
 }));
@@ -309,6 +315,7 @@ for (const received of [undefined, "expected prompt "]) test(`a ${received === u
     ...(received === undefined ? {} : { promptHash: claudePromptHash(received) }) });
   assert.equal(result.decision, "block");
   await assert.rejects(starting, /does not match/);
+  assert.equal(pty.exitsEmitted, 1);
   assert.equal(pty.destroyed, true);
   assert.deepEqual(pty.writes, []);
 }));
@@ -328,5 +335,6 @@ for (const cause of ["timeout", "exit"]) test(`prompt delivery ${cause} never re
   await callClaudeLifecycleHook(endpoint, { hook_event_name: "SessionStart", source: "startup", session_id: "native", cwd: directory });
   if (cause === "exit") pty.kill();
   await assert.rejects(starting, cause === "exit" ? /exited before prompt delivery confirmation/ : /prompt delivery confirmation timed out/);
+  assert.equal(pty.exitsEmitted, 1);
   assert.equal(pty.destroyed, true);
 }));
