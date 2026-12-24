@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   classifyLoopForgeNextResult,
   isSupervisorOwnedTool,
@@ -44,7 +43,7 @@ export function singleObject(result: McpToolResult): Record<string, unknown> | u
   if (result.isError || result.content?.length !== 1 || item?.type !== "text" || !item.text) return;
   try {
     const value = JSON.parse(item.text);
-    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+    return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
   } catch { return; }
 }
 
@@ -81,8 +80,10 @@ export class LoopForgeMcpBridge {
       throw new Error(`Supervisor-owned LoopForge tool cannot be called by the Agent: ${name}`);
     }
     const result = await this.client.callTool(name, args);
-    const classification = classifyLoopForgeNextResult(result);
-    if (name === "loopforge_dream" && classification.kind === "terminal") {
+    const canRedeliver = name === "loopforge_dream" || name === "loopforge_next" ||
+      (name === "loopforge_operator_assist" && args.operation === "respond");
+    if (!canRedeliver) return { kind: "forward", result };
+    if (name === "loopforge_dream") {
       const receipt = singleObject(result);
       const dream = receipt?.dream;
       if (receipt?.ok === true && dream && typeof dream === "object" &&
@@ -95,10 +96,8 @@ export class LoopForgeMcpBridge {
     // another invocation boundary. Committed transitions carry a submission
     // receipt. Never infer a new round from transaction IDs:
     // Dream, instruction edits and operator answers can rotate them.
-    const canRedeliver = name === "loopforge_dream" || name === "loopforge_next" ||
-      (name === "loopforge_operator_assist" && args.operation === "respond");
-    if (classification.kind === "prompt" && classification.metadata.contextMode === "fresh_invocation" &&
-        canRedeliver) {
+    const classification = classifyLoopForgeNextResult(result);
+    if (classification.kind === "prompt" && classification.metadata.contextMode === "fresh_invocation") {
       const { ok, submission_receipt, submissionHandle: current } = classification.metadata;
       const previous = args.submissionHandle;
       if (ok === true && submission_receipt === undefined && isHandle(previous) && isHandle(current) &&

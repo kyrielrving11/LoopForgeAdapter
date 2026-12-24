@@ -78,7 +78,7 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     await supervisor.start({ loopId, task: "Finish the importer." });
     const accepted = await supervisor.receiveRequest(order, 1);
     assert.equal(accepted.disposition, "in_place");
-    const ref = accepted.work.incoming!;
+    const ref = accepted.incoming;
     const observation = (await read("current"))[0].observations[0];
     assert.equal(observation.commandId, "imports");
     const id = "import-order";
@@ -304,7 +304,7 @@ for (const outcome of ["accepted", "refused", "unknown"] as const) test(
       await supervisor.start({ loopId, task: "Check this bundle and any existing receipts." });
       const result = await supervisor.receiveRequest(order, 1);
       assert.equal(result.disposition, "in_place");
-      const ref = result.work.incoming!.localRef;
+      const ref = result.incoming.localRef;
       assert.equal(await send("D7", ref, version(), outcome !== "refused"), "no_reply");
       await act("restart_held");
       const lookup = outcome === "unknown" ? "unknown" :
@@ -313,8 +313,8 @@ for (const outcome of ["accepted", "refused", "unknown"] as const) test(
       if (lookup === "refused") assert.equal(await send("D7", ref, "a1"), "no_reply");
       assert.equal(receipts().length, 1);
       const duplicate = await supervisor.receiveRequest(order, 2);
-      assert.equal(duplicate.disposition, "in_place");
-      assert.deepEqual(duplicate.work.incoming, { status: "duplicate", localRef: ref });
+      assert.equal(duplicate.disposition, "stored");
+      assert.deepEqual(duplicate.incoming, { status: "duplicate", localRef: ref });
 
       // Revalidate both the object and the permission after the preview.
       writeFileSync(pack, "a2");
@@ -325,7 +325,7 @@ for (const outcome of ["accepted", "refused", "unknown"] as const) test(
       assert.equal(receipts().length, 1);
       const again = await supervisor.receiveRequest({ ...order, requestId: "job-2", sourceKey: key("U19") }, 4);
       assert.equal(again.disposition, "in_place");
-      const next = again.work.incoming!.localRef;
+      const next = again.incoming.localRef;
       assert.notEqual(next, ref);
       assert.equal(await send("D8", ref, "a2"), "stale");
       assert.equal(await send("D8", next, "a2"), "no_reply");
@@ -392,5 +392,55 @@ test("B6 a conflicting held revision cannot release the pre-revision assistance 
       { operation: "respond", requestId, response: "FIXTURE_B", submissionHandle: handle }),
       /Trusted input not received|conflict/i);
     assert.equal(supervisor.activeInvocation, undefined);
+  } finally { await close(); }
+});
+
+test("a request reservation follows the same active scope as a request opening", options, async () => {
+  const { supervisor, act, loopId, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Respect the current request scope." });
+    await supervisor.receiveRequest(order, 1);
+    await supervisor.receiveRequest(withdrawal, 2);
+    await act("defer_restart", { operation: "reserve" });
+    await act("defer_restart", { operation: "cancel" });
+    await supervisor.receiveRequest({ ...withdrawal, sourceKey: key("U19"),
+      relation: { kind: "withdraw", target: order.sourceKey, range: { partIds: ["local"] } } }, 3);
+    await assert.rejects(act("defer_restart", { operation: "reserve" }), /No confirmed request/);
+    await supervisor.receiveRequest({ ...order, sourceKey: key("U20"), requestId: "job-2" }, 4);
+    await supervisor.receiveRequest({ ...trace, requestId: "other" }, 5);
+    await assert.rejects(act("defer_restart", { operation: "reserve" }), /No confirmed request/);
+  } finally { await close(); }
+});
+
+test("trusted input is frozen at arrival even when the caller immediately reuses the object", options, async () => {
+  const { supervisor, loopId, read, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Keep originals." });
+    const message = structuredClone(order);
+    const result = supervisor.receiveRequest(message, 1);
+    message.original = message.original.replace(permission, "X".repeat(permission.length));
+    message.sourceKey.messageId = "later";
+    await result;
+    const [inputs] = await read("inputs");
+    const received = inputs.inputs.at(-1);
+    assert.equal(received.original, order.original);
+    assert.deepEqual(received.sourceKey, order.sourceKey);
+  } finally { await close(); }
+});
+
+test("a trailing duplicate cannot swallow a queued edit or be mistaken for a new prompt", options, async () => {
+  const { supervisor, loopId, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Respect revised scope." });
+    await supervisor.receiveRequest(order, 1);
+    const [first, last] = await Promise.all([supervisor.receiveRequest(withdrawal, 2),
+      supervisor.receiveRequest(order, 3)]);
+    assert.equal(first.disposition, "stored");
+    assert.equal(last.disposition, "in_place");
+    assert.equal(typeof last.work.prompt, "string");
+    assert.ok(last.work.prompt.includes(revoke));
+    assert.ok(!last.work.prompt.includes(permission));
+    const again = await supervisor.receiveRequest(order, 4);
+    assert.equal(again.disposition, "stored");
   } finally { await close(); }
 });

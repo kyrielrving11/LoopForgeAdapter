@@ -11,10 +11,6 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-interface InitializeResult {
-  instructions?: string;
-}
-
 export interface StdioMcpClientOptions {
   command: string;
   args?: string[];

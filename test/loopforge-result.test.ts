@@ -89,3 +89,17 @@ test("only supervisor-owned lifecycle tools are filtered", () => {
   assert.equal(isSupervisorOwnedTool("loopforge_next"), false);
   assert.equal(isSupervisorOwnedTool("loopforge_status"), false);
 });
+
+test("only an explicit stop or inactive session can end a host invocation", () => {
+  const block = (body: unknown) => ({ type: "text", text: JSON.stringify(body) });
+  for (const content of [[], [block({})], [block({ ok: true, sessionStatus: "running" })],
+    [block({ ok: true, stopReason: "unknown" })], [block({ ok: true, prompt: null })],
+    [block({ ok: true, stopReason: "completed", sessionStatus: "running" })],
+    [block({ ok: true, dream: { applied: true } })],
+    [block("work"), block({ ok: false, contextMode: "fresh_invocation", contextReason: "first_round" })],
+    [block("work"), block({ contextMode: "same_invocation", contextReason: "continue" }), block({})]]) {
+    assert.equal(classifyLoopForgeNextResult({ content }).kind, "invalid", JSON.stringify(content));
+  }
+  for (const sessionStatus of ["paused", "stopped", "stalled"])
+    assert.equal(classifyLoopForgeNextResult({ content: [block({ ok: true, sessionStatus })] }).kind, "terminal");
+});

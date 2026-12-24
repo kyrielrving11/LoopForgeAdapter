@@ -34,7 +34,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function parseMetadata(value: string): LoopForgePromptMetadata | null {
   let parsed: unknown;
   try { parsed = JSON.parse(value); } catch { return null; }
-  if (!isRecord(parsed)) return null;
+  if (!isRecord(parsed) || (parsed.ok !== undefined && parsed.ok !== true) ||
+      parsed.submissionError !== undefined || parsed.error !== undefined) return null;
   if (parsed.contextMode !== "same_invocation" && parsed.contextMode !== "same_round_retry" &&
     parsed.contextMode !== "fresh_invocation") return null;
   if (typeof parsed.contextReason !== "string" || parsed.contextReason.length === 0) return null;
@@ -67,14 +68,18 @@ export function classifyLoopForgeNextResult(result: McpToolResult): LoopForgeRes
       ? { kind: "error", code: error.code, result } : { kind: "error", result };
   }
   if (!Array.isArray(content)) return { kind: "invalid", reason: "MCP result has no content array", result };
-  const promptItem = content.find((item) => item?.type === "text" && typeof item.text === "string" && item.text.length > 0);
-  if (!promptItem || typeof promptItem.text !== "string") return { kind: "terminal", result };
-  const promptIndex = content.indexOf(promptItem);
-  const metadataItem = content.slice(promptIndex + 1).find((item) => item?.type === "text" && typeof item.text === "string");
-  if (!metadataItem || typeof metadataItem.text !== "string") {
-    if (body || (!block && objectText(promptItem.text))) return { kind: "terminal", result };
-    return { kind: "invalid", reason: "Prompt result has no structured metadata content block", result };
+  if (body?.ok === true && (body.prompt == null) && body.error === undefined) {
+    const { stopReason, sessionStatus } = body;
+    const inactive = sessionStatus === "stopped" || sessionStatus === "paused" || sessionStatus === "stalled";
+    const stopped = stopReason === "completed" || stopReason === "blocked" || stopReason === "cancelled" ||
+      stopReason === "stalled" || stopReason === "paused";
+    if ((stopped && (sessionStatus == null || inactive)) || (stopReason == null && inactive))
+      return { kind: "terminal", result };
   }
+  const [promptItem, metadataItem] = content;
+  if (content.length !== 2 || promptItem?.type !== "text" || typeof promptItem.text !== "string" ||
+      !promptItem.text.trim() || metadataItem?.type !== "text" || typeof metadataItem.text !== "string")
+    return { kind: "invalid", reason: "Missing prompt and metadata or explicit stop result", result };
   const metadata = parseMetadata(metadataItem.text);
   if (!metadata) return { kind: "invalid", reason: "Prompt result metadata is not a legal LoopForge envelope", result };
   return { kind: "prompt", prompt: promptItem.text, metadata, result };

@@ -20,8 +20,9 @@ interface Control {
 export interface Work extends Record<string, unknown> {
   prompt: string;
   submissionHandle: Handle;
-  incoming?: { status: "stored" | "duplicate"; localRef: string };
 }
+export type Incoming = { status: "stored" | "duplicate"; localRef: string };
+type InputWork = (Work | { prompt: null; submissionHandle: Handle }) & { incoming: Incoming };
 
 function instance(handle: InvocationHandle): Instance {
   return { instanceId: handle.invocationId, nativeId: handle.sessionId, pid: handle.pid };
@@ -45,6 +46,7 @@ export class Handoff {
   // Intake is announced synchronously, before it can wait behind a tool
   // result. A revision counter sampled in prepare misses earlier arrivals.
   private queued = 0;
+  private pendingDelivery: Work | undefined;
 
   constructor(private readonly client: LoopForgeMcpClient, readonly loopId: string) {}
 
@@ -55,7 +57,9 @@ export class Handoff {
 
   track(value: unknown): void {
     if (!isHandle(value)) throw new Error("Missing work version");
-    this.current = value;
+    if (isDeepStrictEqual(this.current, value)) return;
+    this.pendingDelivery = undefined;
+    this.current = { ...value };
   }
 
   private send(command: Record<string, unknown>) {
@@ -128,6 +132,15 @@ export class Handoff {
         !isDeepStrictEqual(state.instance, instance(handle))) throw new Error("Stale host instance");
   }
 
+  async requestScope() {
+    const { request } = await this.send({ action: "request_scope", instanceId: this.control?.instance?.instanceId });
+    if (this.hasQueuedInput) throw new Error("Pending input. Recheck the request before reserving.");
+    if (!request || typeof request !== "object" || !("source" in request) || !("requestId" in request) ||
+        typeof request.source !== "string" || !request.source || typeof request.requestId !== "string" || !request.requestId)
+      return null;
+    return { source: request.source, requestId: request.requestId };
+  }
+
   queueInput(): void { this.queued++; }
   takeInput(): void { this.queued--; }
   get hasQueuedInput(): boolean { return this.queued > 0; }
@@ -154,7 +167,7 @@ export class Handoff {
     let latest: Work | undefined;
     for (const edit of pending.revisions) {
       const work = await this.receive(edit);
-      if (work.incoming?.status === "stored") latest = work;
+      if (work.prompt !== null) latest = work;
     }
     this.assistance = undefined;
     if (!latest) return;
@@ -170,12 +183,25 @@ export class Handoff {
     ] };
   }
 
-  async receive(input: TrustedRequest): Promise<Work> {
-    const work = (await this.send({ action: "input", input })).work as Work;
-    if (!work?.incoming?.localRef || !["stored", "duplicate"].includes(work.incoming.status))
+  async receive(input: TrustedRequest): Promise<InputWork> {
+    const work = (await this.send({ action: "input", input })).work as InputWork;
+    if (!work?.incoming?.localRef ||
+        !(work.incoming.status === "stored" ? typeof work.prompt === "string" && work.prompt :
+          work.incoming.status === "duplicate" && work.prompt === null &&
+            isDeepStrictEqual(work.submissionHandle, this.held)))
       throw new Error("Trusted input not received");
     this.track(work.submissionHandle);
     return work;
+  }
+
+  /** A duplicate has its own receipt but cannot erase the newest prompt
+   * in this batch. No prompt is replayed after the batch has drained. */
+  batchPrompt(work: InputWork): Work | undefined {
+    if (work.prompt !== null) this.pendingDelivery = work;
+    if (this.hasQueuedInput) return;
+    const delivery = this.pendingDelivery;
+    this.pendingDelivery = undefined;
+    return delivery;
   }
 
   async release(): Promise<void> {

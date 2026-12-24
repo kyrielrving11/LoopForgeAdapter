@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -576,3 +575,19 @@ test("Supervisor refreshes held L2 prompts without consuming a second fresh boun
     assert.equal(host.starts.length, 2);
   } finally { await supervisor.stop(); }
 }));
+
+test("an indeterminate next result tells the caller to reconcile without retiring or retrying", async () =>
+  tempWorkspace(async workspace => {
+    const host = new FakeHost();
+    const loopforge = new FakeLoopForge([prompt("first", "fresh_invocation"), { content: [] }]);
+    const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
+    try {
+      await supervisor.start({ task: "verify" });
+      const result = await supervisor.handleAgentToolCall("loopforge_next", {});
+      assert.equal(result.kind, "deliver");
+      assert.equal(result.result.isError, true);
+      assert.match(result.result.content![0]!.text!, /loopforge_status/);
+      assert.deepEqual(loopforge.calls, ["loopforge_start", "loopforge_next"]);
+      assert.equal(host.stops.length, 0);
+    } finally { await supervisor.stop(); }
+  }));

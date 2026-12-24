@@ -1,6 +1,6 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { Handoff, type Work } from "./mcp/handoff.js";
+import { Handoff, type Incoming, type Work } from "./mcp/handoff.js";
 import { restoreCurrent } from "./mcp/restore.js";
 import { RequestBoundary, type AnswerReceipt, type TrustedRequest } from "./request-boundary.js";
 import { createHash } from "node:crypto";
@@ -166,7 +166,8 @@ export class LoopForgeSupervisor {
               Object.keys(args).length !== (deferred ? 2 : 1)) throw new Error("Invalid or stale restart request");
           if (!deferred) return await this.restart(current, "agent_restart_held");
           if (!this.requests) throw new Error("Trusted request receipts unavailable");
-          this.requests.preference(args.operation);
+          const scope = args.operation === "reserve" ? await this.handoff.requestScope() : null;
+          this.requests.preference(args.operation, scope);
           return { kind: "deliver", invocationId: current.invocationId, result: { content: [{ type: "text",
             text: JSON.stringify({ ok: true, operation: args.operation, lifetime: "supervisor session" }) }] } };
         }
@@ -305,9 +306,9 @@ export class LoopForgeSupervisor {
   /** The embedding delivers the returned work to the existing invocation
    * when no replacement was requested. This API is never a model tool. */
   receiveRequest(input: TrustedRequest, sequence: number): Promise<
-    { disposition: "delivered" | "waiting_for_idle" | "stored"; incoming: Work["incoming"] } |
+    { disposition: "delivered" | "waiting_for_idle" | "stored"; incoming: Incoming } |
     { disposition: "awaiting_answer"; incoming: { status: "not_received" } } |
-    { disposition: "in_place"; work: Work }
+    { disposition: "in_place"; incoming: Incoming; work: Work }
   > {
     const message = structuredClone(input);
     const handoff = this.handoff;
@@ -324,15 +325,18 @@ export class LoopForgeSupervisor {
         return { disposition: "awaiting_answer", incoming: { status: "not_received" } };
       }
       const work = await handoff.receive(message);
-      requests.record(message, sequence, work.incoming?.status === "stored");
+      requests.record(message, sequence, work.incoming.status === "stored");
+      const delivery = handoff.batchPrompt(work);
+      if (this.active && work.prompt !== null) this.refresh(this.active, work.submissionHandle);
       if (handoff.hasQueuedInput || this.retirementUnconfirmed) return { disposition: "stored", incoming: work.incoming };
       if (!this.active) {
         // A revision invalidated the candidate while the old host was frozen.
         await this.install(await handoff.prepare(handoff.held, requests.due ? "next_request" : "lost"));
         return { disposition: "delivered", incoming: work.incoming };
       }
-      this.refresh(this.active, work.submissionHandle);
-      if (!requests.due) return { disposition: "in_place", work };
+      if (!requests.due) return delivery
+        ? { disposition: "in_place", incoming: work.incoming, work: delivery }
+        : { disposition: "stored", incoming: work.incoming };
       const switched = await this.switchIfIdle();
       return { disposition: switched ? "delivered" : "waiting_for_idle", incoming: work.incoming };
     });
@@ -503,8 +507,16 @@ export class LoopForgeSupervisor {
         }
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       case "error":
-      case "invalid":
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
+      case "invalid":
+        // The call may have committed. Do not retry it or expose an
+        // unverified prompt as work for this invocation.
+        return { kind: "deliver", invocationId: current.invocationId, result: {
+          isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: {
+            code: "outcome_unknown",
+            message: "Unverified result. Read loopforge_status for the last receipt and live handle before retrying.",
+          } }) }],
+        } };
       case "same_invocation":
       case "same_round_retry":
         if (this.handoff) this.refresh(current, decision.classification.metadata.submissionHandle);

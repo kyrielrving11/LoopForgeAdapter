@@ -151,13 +151,17 @@ the core confirms it by local reference. Handle each disposition explicitly.
 
 | Result | Embedding responsibility |
 |---|---|
-| `in_place` | Deliver the returned work to the active host. |
-| `stored` | The core has the input. Wait for the rest of the batch or reconcile a failed host shutdown. No prompt delivery is implied. |
+| `in_place` | Deliver `work.prompt` to the active host. Use top-level `incoming` for the receipt of this call. A final duplicate can carry the earlier edit's pending prompt. |
+| `stored` | The core has the input. A standalone duplicate needs no delivery. Otherwise wait for the rest of the batch or reconcile a failed host shutdown. |
 | `awaiting_answer` | A replacement or withdrawal is in supervisor memory during operator assistance. Its status is `not_received`. Check the core after the matching answer and reconcile any missing edit from the embedding after a failure. |
 | `waiting_for_idle` | Call `resumeDeferred()` when native actions drain. |
 | `delivered` | The replacement acknowledged the prompt. |
 
-The model can reserve or cancel via `loopforge_defer_restart`. A confirmed
+The model can reserve or cancel via `loopforge_defer_restart`. At reservation
+the supervisor requests the live scope from the core over private host
+control. The core uses the same visible inputs and recovery directives as
+a request-scoped memory opening. An unresolved or fully withdrawn request
+cannot anchor a new reservation. A confirmed
 clean successor also consumes an already due switch. Earlier replacements
 leave a future reservation intact. A rollback ends the old request scope.
 The preference lives only in this supervisor session. The standalone CLI
@@ -171,6 +175,12 @@ together. An edit failure stops the host. A stop with uncertain termination
 blocks replacement on this supervisor even if more input is stored. Confirm
 the previous process has exited before resuming with a new supervisor.
 An action already dispatched requires its own effect or receipt check.
+
+A promptless lifecycle reply must carry an explicit stop reason or inactive
+session status. An empty or malformed submission result keeps the host alive
+and returns `outcome_unknown`. Read the live status and committed receipt
+before deciding whether to submit again. Dream effects and ordinary reads
+follow their own result contracts.
 
 After adapter process loss, the CLI resumes by `loopId`, with
 `invocationLost: true` unless a native Claude session ID is supplied. With
