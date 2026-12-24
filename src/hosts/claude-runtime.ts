@@ -361,7 +361,7 @@ export class ClaudeRuntime {
         }
         return { hookSpecificOutput: {
           hookEventName: "SessionStart",
-          additionalContext: `LoopForge compact recovery. Resume from current work. Read loopforge_status(view=handle) before writing.\n\n${restored}`,
+          additionalContext: `LoopForge compact recovery. Resume from current work. Read loopforge_status(loopId, view=handle) before writing.\n\n${restored}`,
         } };
       }
       const valid = correctWorkspace && expected && event.source === expected.source &&

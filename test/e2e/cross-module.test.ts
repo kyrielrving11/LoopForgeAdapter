@@ -76,6 +76,14 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
         args: ["-e", verify, checks], phase: "both", required: true, timeout_ms: 5000,
         max_output_chars: 2048, success_exit_codes: [0] }] } }));
     await supervisor.start({ loopId, task: "Finish the importer." });
+    const start = host.starts[0]!;
+    const guidance = start.bridge?.instructions ?? "";
+    assert.match(guidance, /loopforge_next/);
+    const workTools = (await core.listTools()).filter(t =>
+      ["loopforge_status", "loopforge_next", "loopforge_checkpoint", "loopforge_dream"].includes(t.name));
+    assert.equal(workTools.length, 4);
+    assert.doesNotMatch([guidance, start.prompt, JSON.stringify(workTools)].join("\n"),
+      /loopforge_(start|resume|pause|stop)\b/);
     const accepted = await supervisor.receiveRequest(order, 1);
     assert.equal(accepted.disposition, "in_place");
     const ref = accepted.incoming;

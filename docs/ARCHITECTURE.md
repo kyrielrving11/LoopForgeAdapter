@@ -131,6 +131,15 @@ and snapshot, checks complete coverage and verifies handle and owner again.
 A changed version, unsupported view or missing fragment stops recovery.
 An effect-only Dream updates the expected handle. No restore body is cached.
 
+The supervised MCP connection supplies work instructions for the tools the
+model can call. The supervisor owns startup and resume. The stdio client
+shares tool definitions within one process only when initialization explicitly
+declares `tools.listChanged=false`. Concurrent reads share one request and
+receive independent copies. A change notification disables reuse. A failed
+load can be retried. Process exit clears the catalog and instructions and
+rejects pending and subsequent calls until the transport is closed. Handles,
+receipts, owner and snapshot checks always use live reads.
+
 ## Controlled handoff
 
 The supervisor starts a private stdio peer and negotiates `host_control_v1`.

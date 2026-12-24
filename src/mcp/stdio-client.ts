@@ -7,6 +7,7 @@ import type { McpToolResult } from "./loopforge-result.js";
 interface JsonRpcResponse {
   jsonrpc: "2.0";
   id?: number | string | null;
+  method?: string;
   result?: Record<string, unknown>;
   error?: { code: number; message: string; data?: unknown };
 }
@@ -37,6 +38,9 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   private nextId = 1;
   private started: Promise<void> | undefined;
   private instructions: string | undefined;
+  private staticTools = false;
+  private catalog: Promise<McpToolDefinition[]> | undefined;
+  private failure: Error | undefined;
   private readonly pending = new Map<number, { resolve: (result: Record<string, unknown>) => void; reject: (error: Error) => void }>();
   private readonly spawnProcess: NonNullable<StdioMcpClientOptions["spawnProcess"]>;
 
@@ -72,7 +76,22 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   }
 
   async listTools(): Promise<McpToolDefinition[]> {
-    const result = await this.request("tools/list", {});
+    await this.ensureStarted();
+    if (this.failure) throw this.failure;
+    if (!this.staticTools) return this.fetchTools();
+    // Only an explicit fixed catalog can be shared for this transport.
+    // Each caller owns its descriptors, including nested schemas.
+    const catalog = this.catalog ??= this.fetchTools();
+    try {
+      return structuredClone(await catalog);
+    } catch (error) {
+      if (this.catalog === catalog) this.catalog = undefined;
+      throw error;
+    }
+  }
+
+  private async fetchTools(): Promise<McpToolDefinition[]> {
+    const result = await this.sendRequest("tools/list", {});
     if (!Array.isArray(result.tools)) throw new Error("MCP tools/list returned no tools array");
     return result.tools as McpToolDefinition[];
   }
@@ -86,6 +105,7 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   async close(): Promise<void> {
     const child = this.child;
     if (!child) return;
+    this.failTransport(new Error("MCP client closed"));
     this.lineReader?.close();
     child.stdin.destroy();
     child.stdout.destroy();
@@ -102,7 +122,8 @@ export class StdioMcpClient implements LoopForgeMcpClient {
     }
     this.child = undefined;
     this.started = undefined;
-    this.rejectPending(new Error("MCP client closed"));
+    this.generation = 0;
+    this.instanceId = undefined;
   }
 
   private async request(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -125,23 +146,32 @@ export class StdioMcpClient implements LoopForgeMcpClient {
     };
     const child = this.spawnProcess(this.options.command, this.options.args ?? [], spawnOptions);
     this.child = child;
+    this.failure = undefined;
     child.stdout.setEncoding("utf8");
     // MCP servers may log to stderr. Drain it even when diagnostics are not
     // retained, otherwise the OS pipe can fill and block the server process.
     child.stderr.resume();
     this.lineReader = createInterface({ input: child.stdout, crlfDelay: Infinity });
     this.lineReader.on("line", (line) => this.handleLine(line));
-    child.once("error", (error) => this.rejectPending(error instanceof Error ? error : new Error(String(error))));
-    child.once("close", (code, signal) => {
-      this.rejectPending(new Error(`MCP process exited (${code ?? "null"}, ${signal ?? "null"})`));
-    });
+    const fail = (error: Error) => {
+      if (this.child === child) this.failTransport(error);
+    };
+    child.once("error", fail);
+    child.stdin.on("error", fail);
+    child.once("close", (code, signal) =>
+      fail(new Error(`MCP process exited (${code ?? "null"}, ${signal ?? "null"})`)));
     const initialized = await this.sendRequest("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
       clientInfo: { name: "loopforge-adapter", version: "0.1.0" },
     });
+    if (this.failure || this.child !== child) throw this.failure ?? new Error("MCP client closed");
+    const caps = initialized.capabilities as {
+      tools?: { listChanged?: boolean };
+      experimental?: Record<string, { confirmation: string }>;
+    } | undefined;
+    this.staticTools = caps?.tools?.listChanged === false;
     if (this.channel) {
-      const caps = initialized.capabilities as { experimental?: Record<string, { confirmation: string }> } | undefined;
       if (caps?.experimental?.["loopforge/context"]?.confirmation !== "host_control_v1")
         throw new Error("Missing LoopForge host control v1");
     }
@@ -151,17 +181,30 @@ export class StdioMcpClient implements LoopForgeMcpClient {
 
   private sendRequest(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
     const child = this.child;
-    if (!child) return Promise.reject(new Error("MCP transport is not started"));
+    if (this.failure) return Promise.reject(this.failure);
+    if (!child || !child.stdin.writable) return Promise.reject(new Error("MCP transport is not writable"));
     const id = this.nextId++;
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    const line = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      try {
+        child.stdin.write(line);
+      } catch (error) {
+        this.pending.delete(id);
+        reject(error);
+      }
+    });
   }
 
   private handleLine(line: string): void {
     if (!line.trim()) return;
     let response: JsonRpcResponse;
     try { response = JSON.parse(line) as JsonRpcResponse; } catch { return; }
-    if (typeof response.id !== "number") return;
+    if (response?.method === "notifications/tools/list_changed") {
+      this.catalog = undefined;
+      this.staticTools = false;
+    }
+    if (typeof response?.id !== "number") return;
     const pending = this.pending.get(response.id);
     if (!pending) return;
     this.pending.delete(response.id);
@@ -170,7 +213,11 @@ export class StdioMcpClient implements LoopForgeMcpClient {
     else pending.resolve(response.result);
   }
 
-  private rejectPending(error: Error): void {
+  private failTransport(error: Error): void {
+    this.failure ??= error;
+    this.instructions = undefined;
+    this.staticTools = false;
+    this.catalog = undefined;
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
   }
