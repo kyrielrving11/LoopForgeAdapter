@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { InvocationHandle } from "../host/contracts.js";
-import { isHandle, type Handle, type LoopForgeMcpClient } from "./bridge.js";
+import type { TrustedRequest } from "../request-boundary.js";
+import type { McpToolResult } from "./loopforge-result.js";
+import { isHandle, singleObject, type BridgeCallResult, type Handle, type LoopForgeMcpClient } from "./bridge.js";
 
 type Cause = "start" | "resume" | "lost" | "successor" | "redo" | "agent_restart_held" | "next_request";
 type Instance = { instanceId: string; nativeId: string; pid: number };
@@ -18,7 +20,7 @@ interface Control {
 export interface Work extends Record<string, unknown> {
   prompt: string;
   submissionHandle: Handle;
-  incoming?: { status: string };
+  incoming?: { status: "stored" | "duplicate"; localRef: string };
 }
 
 function instance(handle: InvocationHandle): Instance {
@@ -39,7 +41,10 @@ function assertRetired(pid: number): void {
 export class Handoff {
   private control: Control | undefined;
   private current: Handle | undefined;
-  private revision = 0;
+  private assistance: { id: string; revisions: TrustedRequest[] } | undefined;
+  // Intake is announced synchronously, before it can wait behind a tool
+  // result. A revision counter sampled in prepare misses earlier arrivals.
+  private queued = 0;
 
   constructor(private readonly client: LoopForgeMcpClient, readonly loopId: string) {}
 
@@ -74,7 +79,6 @@ export class Handoff {
     const prior = this.control;
     const pending = prior?.phase === "prepared" || prior?.phase === "freezing" ? prior : undefined;
     const operationId = pending?.operationId ?? randomUUID();
-    const revision = this.revision;
     const response = await this.send({ action: "prepare", operationId, cause: pending?.cause ?? cause });
     const control = response.control as Control;
     const work = response.work as Work;
@@ -85,10 +89,11 @@ export class Handoff {
       throw new Error("Unverified replacement prompt");
     this.control = control;
     this.track(work.submissionHandle);
+    if (this.hasQueuedInput) throw new Error("Superseded host preparation");
     const { prompt, ...fields } = work;
     let activated: InvocationHandle | undefined;
     const onDelivered = async (candidate: InvocationHandle) => {
-      if (activated || this.control !== control || this.revision !== revision)
+      if (activated || this.control !== control || this.hasQueuedInput)
         throw new Error("Superseded host preparation");
       const command = { action: "activate", operationId, deliveryRef: control.deliveryRef,
         promptHash: control.promptHash, instance: instance(candidate) };
@@ -108,10 +113,13 @@ export class Handoff {
         throw new Error("Uncertain execution ownership");
       this.control = owner;
       this.track(result.submissionHandle);
+      // Publication may already be durable. Retain the returned control
+      // and handle for reconciliation, but never release stale execution.
+      if (this.hasQueuedInput) throw new Error("Superseded host preparation");
       activated = candidate;
     };
     return { prompt, metadata: { ...fields, loopId: this.loopId, ok: true }, onDelivered,
-      confirmed: (handle: InvocationHandle) => activated === handle };
+      confirmed: (handle: InvocationHandle) => activated === handle && !this.hasQueuedInput };
   }
 
   async verify(handle: InvocationHandle): Promise<void> {
@@ -120,11 +128,51 @@ export class Handoff {
         !isDeepStrictEqual(state.instance, instance(handle))) throw new Error("Stale host instance");
   }
 
-  invalidateCandidate(): void { this.revision++; }
+  queueInput(): void { this.queued++; }
+  takeInput(): void { this.queued--; }
+  get hasQueuedInput(): boolean { return this.queued > 0; }
 
-  async receive(input: unknown): Promise<Work> {
+  /** The core has no lease during an assistance pause. Keep exact edits
+   * only in this trusted embedding until the matching answer is accepted. */
+  holdRevision(input: TrustedRequest): boolean {
+    if (!this.assistance || !["withdraw", "replace"].includes(input.relation.kind)) return false;
+    this.assistance.revisions.push(input);
+    return true;
+  }
+
+  async assistanceResult(args: Record<string, unknown>, decision: BridgeCallResult): Promise<McpToolResult | undefined> {
+    if (args.operation === "request") {
+      const response = singleObject(decision.result);
+      if (response?.ok && response.pauseReason === "operator_assistance" &&
+          typeof response.requestId === "string" && !this.assistance)
+        this.assistance = { id: response.requestId, revisions: [] };
+      return;
+    }
+    const pending = this.assistance;
+    if (!pending || pending.id !== args.requestId || !("classification" in decision) || !decision.classification) return;
+    this.track(decision.classification.metadata.submissionHandle);
+    let latest: Work | undefined;
+    for (const edit of pending.revisions) {
+      const work = await this.receive(edit);
+      if (work.incoming?.status === "stored") latest = work;
+    }
+    this.assistance = undefined;
+    if (!latest) return;
+    // Replace both blocks together. Reusing the original response would
+    // reintroduce the old permission and give the model a stale handle.
+    const { prompt, submissionHandle, sessionId, round, contextMode, contextReason, level,
+      guidanceId, deliveryRef, warnings } = latest;
+    if (!prompt || !isDeepStrictEqual(submissionHandle, this.held)) throw new Error("Missing revised assistance prompt");
+    return { content: [
+      { type: "text", text: prompt },
+      { type: "text", text: JSON.stringify({ ok: true, loopId: this.loopId, submissionHandle, sessionId,
+        round, contextMode, contextReason, level, guidanceId, deliveryRef, warnings }) },
+    ] };
+  }
+
+  async receive(input: TrustedRequest): Promise<Work> {
     const work = (await this.send({ action: "input", input })).work as Work;
-    if (work?.incoming?.status !== "stored" && work?.incoming?.status !== "duplicate")
+    if (!work?.incoming?.localRef || !["stored", "duplicate"].includes(work.incoming.status))
       throw new Error("Trusted input not received");
     this.track(work.submissionHandle);
     return work;

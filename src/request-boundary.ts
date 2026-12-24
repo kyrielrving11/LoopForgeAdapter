@@ -23,7 +23,7 @@ export class RequestBoundary {
     if (!Number.isSafeInteger(sequence) || sequence <= this.sequence) throw new Error("Unknown event order");
   }
 
-  record(input: TrustedRequest, sequence: number, stored: boolean): boolean {
+  record(input: TrustedRequest, sequence: number, stored: boolean): void {
     this.check(sequence);
     this.sequence = sequence;
     const id = key(input.sourceKey.source, input.requestId);
@@ -33,7 +33,11 @@ export class RequestBoundary {
       this.active = id;
       if (this.pending?.answered && !this.pending.target && this.pending.request !== id) this.pending.target = id;
     }
-    return this.pending?.target === id;
+  }
+
+  resetScope(): void {
+    this.pending = undefined;
+    this.active = undefined;
   }
 
   preference(action: unknown): void {

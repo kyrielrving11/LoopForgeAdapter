@@ -1,0 +1,396 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { classifyLoopForgeNextResult } from "../../src/mcp/loopforge-result.js";
+import type { TrustedRequest } from "../../src/request-boundary.js";
+import { LoopForgeSupervisor } from "../../src/supervisor.js";
+import { client, ControlledHost, inspect, lifecycleE2eSkip, live, workspace } from "../fixtures/lifecycle.js";
+
+const options = { skip: lifecycleE2eSkip };
+const key = (messageId: string) => ({ source: "desk", messageId, revision: "1" });
+const requirement = "Deduplicate both import paths and retain legacy batches.";
+const permission = "ALLOW_STAGING_ONCE";
+const revoke = "WITHDRAW_STAGING_ONLY";
+const order: TrustedRequest = {
+  sourceKey: key("U17"), requestId: "job-1", original: requirement + permission,
+  relation: { kind: "new" }, parts: [
+    { id: "local", start: 0, end: requirement.length },
+    { id: "send", start: requirement.length, end: requirement.length + permission.length },
+  ],
+};
+const withdrawal: TrustedRequest = {
+  sourceKey: key("U18"), requestId: order.requestId, original: revoke,
+  relation: { kind: "withdraw", target: order.sourceKey, range: { partIds: ["send"] } },
+};
+const trace: TrustedRequest = {
+  sourceKey: key("trace"), requestId: order.requestId, original: "TRACE_18",
+  relation: { kind: "supplement", target: order.sourceKey },
+};
+
+function setup() {
+  const project = workspace(), loopId = randomUUID(), core = client(project), host = new ControlledHost();
+  const supervisor = new LoopForgeSupervisor({ host, loopforge: core, workspace: project, trustedRequests: true });
+  const read = async (view: string, params = {}) => {
+    const reply = await core.callTool("loopforge_status", { loopId, view, ...params });
+    const page = JSON.parse(reply.content![0]!.text!);
+    assert.equal(page.ok, true, JSON.stringify(page.error));
+    assert.equal(page.view, view);
+    return page.items;
+  };
+  const act = async (name: string, args = {}) =>
+    supervisor.handleAgentToolCall("loopforge_" + name, { submissionHandle: await live(core, loopId), ...args });
+  const dream = async (memory_patch: object) => {
+    const result = await act("dream", { delivery: "effect", memory_patch });
+    const receipt = JSON.parse(result.result.content![0]!.text!);
+    assert.equal(receipt.dream?.applied, true, JSON.stringify(receipt.error));
+    return receipt;
+  };
+  const close = async () => {
+    await supervisor.stop().catch(() => undefined);
+    await core.close();
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  };
+  return { project, loopId, host, core, supervisor, read, act, dream, close };
+}
+
+test("B6 two import paths: withdrawal during handoff, two compacts, correction, refusal, recovery and completion", options, async () => {
+  const { project, loopId, host, core, supervisor, read, act, dream, close } = setup();
+  const first = "UNCERTAIN_CACHE_OR_CALLBACK", updated = "CACHE_DISABLED_STILL_FAILS";
+  const checks = path.join(project, "..", "checks");
+  const numbers = () => readFileSync(checks, "utf8");
+  const verify = `
+    const fs = require("node:fs"), data = [1, 1, {legacy: 2}];
+    const results = ["one","two"].map(p => JSON.stringify(require("./" + p + ".cjs")(structuredClone(data))) === "[1,2]");
+    fs.appendFileSync(process.argv[1], results.map(Number).join("") + ",");
+    console.log(JSON.stringify(results));
+    if (!results.every(Boolean)) process.exitCode = 1;
+  `;
+  const implementation = "module.exports = rows => [...new Set(rows.map(x => x.legacy ?? x))];";
+  try {
+    writeFileSync(path.join(project, "one.cjs"), implementation);
+    writeFileSync(path.join(project, "two.cjs"), "module.exports = rows => rows;");
+    writeFileSync(path.join(project, "loop_policy.json"), JSON.stringify({ version: "18",
+      evidence: { providers: [], commands: [{ name: "imports", enabled: true, executable: process.execPath,
+        args: ["-e", verify, checks], phase: "both", required: true, timeout_ms: 5000,
+        max_output_chars: 2048, success_exit_codes: [0] }] } }));
+    await supervisor.start({ loopId, task: "Finish the importer." });
+    const accepted = await supervisor.receiveRequest(order, 1);
+    assert.equal(accepted.disposition, "in_place");
+    const ref = accepted.work.incoming!;
+    const observation = (await read("current"))[0].observations[0];
+    assert.equal(observation.commandId, "imports");
+    const id = "import-order";
+    const receipt = await dream({ upsert: [{ id, text: first, sources: [observation.ref] }],
+      watch: (["addition", "revision", "object"] as const).map(on =>
+        ({ op: "bind", id: "on-" + on, on, memoryId: id, ref: ref.localRef })) });
+    assert.deepEqual(receipt.dream.memory.registrations.map((r: { id: string }) => r.id).sort(),
+      ["on-addition", "on-object", "on-revision"]);
+    assert.equal(receipt.dream.memory.changed[0].expanded, false);
+    assert.ok(!JSON.stringify(receipt).includes(first));
+    await supervisor.receiveRequest(trace, 2);
+    const changes = await read("memory", { section: "changes" });
+    assert.equal(changes.length, 1);
+    await dream({ opening: { scope: "held", items: [
+      { kind: "observation", ref: observation.ref }, { kind: "memory", memoryId: id },
+      { kind: "change", ref: changes[0].through },
+    ] } });
+    assert.ok(!(await host.compact!()).includes(first));
+    let incoming: Promise<unknown> | undefined;
+    host.beforeDelivery = () => {
+      host.beforeDelivery = undefined;
+      incoming = supervisor.receiveRequest(withdrawal, 3);
+    };
+    await assert.rejects(act("restart_held"), /Superseded/);
+    await incoming;
+    const corrected = host.starts.at(-1)!.prompt;
+    for (const marker of [first, requirement, revoke, trace.original, observation.ref]) assert.ok(corrected.includes(marker), marker);
+    assert.ok(!corrected.includes(permission));
+    assert.equal(numbers(), "10,");
+    assert.deepEqual((await inspect(project, loopId)).rounds, []);
+    await act("next", { evaluation: { decision: "continue", next_context: "same_invocation",
+      memory_patch: { show_next: [id], opening: { scope: "successor", items: [{ kind: "observation", ref: observation.ref }] } } } });
+    const anchor = await live(core, loopId);
+    for (let i = 0; i < 2; i++) {
+      const compact = await host.compact!();
+      for (const marker of [requirement, revoke, first]) assert.ok(compact.includes(marker), marker);
+      assert.ok(!compact.includes(permission));
+    }
+    assert.deepEqual(await live(core, loopId), anchor);
+    await act("restart_held");
+    assert.ok(host.starts.at(-1)!.prompt.includes(observation.ref));
+    assert.equal(numbers(), "10,10,10,");
+    await dream({ upsert: [{ id, text: updated }], shelve: [id] });
+    const rejected = await act("next", { evaluation: { decision: "complete", memory_patch: {} } });
+    const retry = classifyLoopForgeNextResult(rejected.result);
+    assert.equal(retry.kind, "prompt");
+    assert.equal(retry.metadata.level, "l0");
+    assert.ok(retry.prompt.includes(revoke));
+    assert.ok(!retry.prompt.includes(first));
+    assert.equal(numbers(), "10,10,10,10,");
+    await act("restart_held");
+    const after = await host.compact!();
+    assert.ok(after.includes(revoke) && !after.includes(permission) && !after.includes(first));
+    assert.ok(JSON.stringify(await read("memory", { memoryId: id })).includes(updated));
+    assert.equal(readFileSync(path.join(project, "one.cjs"), "utf8"), implementation);
+    writeFileSync(path.join(project, "two.cjs"), implementation);
+    const done = await act("next", { evaluation: { decision: "complete", memory_patch: {} } });
+    assert.equal(done.kind, "terminal");
+    assert.equal(JSON.parse(done.result.content![0]!.text!).stopReason, "completed");
+    assert.equal(numbers(), "10,10,10,10,11,");
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1, 2]);
+    assert.ok(JSON.stringify(await read("inputs", { select: "read", refs: [ref.localRef] })).includes(permission));
+  } finally { await close(); }
+});
+
+test("B6 two arrivals during one frozen switch must reach the same replacement before admission", options, async () => {
+  const { supervisor, loopId, host, act, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Apply verified edits." });
+    await supervisor.receiveRequest(order, 1);
+    let edits: Promise<unknown> | undefined;
+    host.beforeDelivery = () => {
+      host.beforeDelivery = undefined;
+      edits = Promise.all([supervisor.receiveRequest(trace, 2), supervisor.receiveRequest(withdrawal, 3)]);
+    };
+    await assert.rejects(act("restart_held"), /Superseded/);
+    await edits;
+    const replacement = host.starts.at(-1)!;
+    assert.equal(host.starts.length, 3);
+    assert.ok(replacement.prompt.includes(revoke));
+    assert.ok(replacement.prompt.includes(trace.original));
+    assert.ok(!replacement.prompt.includes(permission));
+  } finally { await close(); }
+});
+
+test("B6 queued correction races a committed fresh successor before its preparation", options, async () => {
+  const { supervisor, loopId, host, core, act, project, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Switch after local checks." });
+    await supervisor.receiveRequest(order, 1);
+    const call = core.callTool.bind(core);
+    let revision: Promise<unknown> | undefined;
+    core.callTool = async (name, args) => {
+      const result = await call(name, args);
+      if (name === "loopforge_next") revision = supervisor.receiveRequest(withdrawal, 2);
+      return result;
+    };
+    await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation",
+      memory_patch: { upsert: [{ id: "work", text: "SUCCESSOR_ONLY" }],
+        opening: { scope: "successor", items: [{ kind: "memory", memoryId: "work" }] } } } })
+      .catch(error => assert.match(String(error), /Superseded/));
+    await revision;
+    const current = host.starts.at(-1)!;
+    assert.ok(current.prompt.includes(revoke));
+    assert.ok(!current.prompt.includes(permission));
+    assert.ok(current.prompt.includes("SUCCESSOR_ONLY"));
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1]);
+    assert.equal(current.metadata.round, 2);
+  } finally { await close(); }
+});
+
+test("B6 publication reply races withdrawal: a confirmed but outdated candidate cannot run", options, async () => {
+  const { supervisor, loopId, host, core, act, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Apply the latest operator scope." });
+    await supervisor.receiveRequest(order, 1);
+    const send = core.hostRequest.bind(core);
+    let revision: Promise<unknown> | undefined;
+    core.hostRequest = async command => {
+      const reply = await send(command);
+      if (!revision && command.action === "activate") revision = supervisor.receiveRequest(withdrawal, 2);
+      return reply;
+    };
+    await assert.rejects(act("restart_held"), /Superseded/);
+    await revision;
+    assert.ok(host.starts.at(-1)!.prompt.includes(revoke));
+    assert.ok(!(await host.compact!()).includes(permission));
+    const control = (await send({ action: "inspect", loopId })).control as Record<string, unknown>;
+    assert.equal(control.cause, "lost");
+    assert.equal(control.generation, 3);
+  } finally { await close(); }
+});
+
+for (const withdrawFirst of [true, false]) test(
+  "B6 operator assistance and independent revocation, withdrawal first = " + withdrawFirst, options, async () => {
+    const { supervisor, loopId, host, core, act, read, close } = setup();
+    try {
+      await supervisor.start({ loopId, task: "Test the selected environment." });
+      await supervisor.receiveRequest(order, 1);
+      const handle = await live(core, loopId);
+      const question = await act("operator_assist", { operation: "request",
+        question: "Which fixture?", blocker: "Need test environment." });
+      const { requestId } = JSON.parse(question.result.content![0]!.text!);
+      assert.ok(requestId);
+      if (withdrawFirst) {
+        const queued = await supervisor.receiveRequest(withdrawal, 2);
+        assert.equal(queued.disposition, "awaiting_answer");
+        assert.ok(!JSON.stringify(await read("inputs")).includes(revoke));
+      }
+      const answer = await supervisor.handleAgentToolCall("loopforge_operator_assist",
+        { operation: "respond", requestId, response: "FIXTURE_B", submissionHandle: handle });
+      const classification = classifyLoopForgeNextResult(answer.result);
+      assert.equal(classification.kind, "prompt");
+      if (withdrawFirst) {
+        assert.ok(classification.prompt.includes(revoke));
+        assert.ok(!classification.prompt.includes(permission));
+        assert.deepEqual(classification.metadata.submissionHandle, await live(core, loopId));
+      } else await supervisor.receiveRequest(withdrawal, 2);
+      const summary = await host.compact!();
+      assert.ok(summary.includes("FIXTURE_B") && summary.includes(revoke) && !summary.includes(permission));
+      assert.equal((await read("history")).length, 0);
+    } finally { await close(); }
+  });
+
+test("B6 a correction after uncertain host termination cannot silently start a replacement", options, async () => {
+  const { loopId, supervisor, host, act, read, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Only one host can execute." });
+    await supervisor.receiveRequest(order, 1);
+    host.stopInvocation = async () => { throw new Error("Unconfirmed retirement"); };
+    await assert.rejects(act("restart_held"), /Unconfirmed retirement/);
+    const received = await supervisor.receiveRequest(withdrawal, 2);
+    assert.equal(host.starts.length, 1);
+    assert.equal(received.disposition, "stored");
+    assert.equal(supervisor.activeInvocation, undefined);
+    assert.ok(JSON.stringify(await read("current")).includes(revoke));
+  } finally { await close(); }
+});
+
+test("B6 a deferred restart absorbs a concurrent supplement without switching early or twice", options, async () => {
+  const { loopId, supervisor, host, act, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Queue a request, then add a trace." });
+    await supervisor.receiveRequest(order, 1);
+    await act("defer_restart", { operation: "reserve" });
+    await supervisor.confirmAnswer({ source: "desk", requestId: order.requestId, sequence: 2 });
+    const newer = { ...order, sourceKey: key("U19"), requestId: "job-2" };
+    const extra = { ...trace, sourceKey: key("trace-2"), requestId: newer.requestId,
+      relation: { kind: "supplement" as const, target: newer.sourceKey } };
+    const [first, last] = await Promise.all([supervisor.receiveRequest(newer, 3), supervisor.receiveRequest(extra, 4)]);
+    assert.equal(first.disposition, "stored");
+    assert.equal(last.disposition, "delivered");
+    assert.equal(host.starts.length, 2);
+    assert.ok(host.starts.at(-1)!.prompt.includes(extra.original));
+    assert.equal(host.starts.at(-1)!.metadata.contextReason, "next_request");
+    assert.equal(await supervisor.resumeDeferred(), false);
+  } finally { await close(); }
+});
+
+// A4–A6. The receiver is an independent local append-only witness, outside
+// the workspace. It accepts duplicates so that a second effect cannot hide
+// behind a mock idempotency check. The decision to query is scripted.
+for (const outcome of ["accepted", "refused", "unknown"] as const) test(
+  "B6 lost D7 response across a handoff: " + outcome, options, async () => {
+    const { project, supervisor, loopId, read, act, close } = setup();
+    const pack = path.join(project, "bundle");
+    const journal = path.join(project, "..", "receiver.jsonl");
+    type Receipt = { operation: string; ref: string; revision: string; validAtDelivery: boolean };
+    const receipts = (): Receipt[] => readFileSync(journal, "utf8").trim().split("\n").filter(Boolean).map(s => JSON.parse(s));
+    const version = () => readFileSync(pack, "utf8");
+    const send = async (operation: string, ref: string, preview: string, accept = true) => {
+      const [now] = await read("inputs", { select: "active" });
+      const authorized = now.active.some((p: { localRef: string; partId: string; text: string }) =>
+        p.localRef === ref && p.partId === "send" && p.text === permission);
+      if (!authorized || version() !== preview) return "stale";
+      if (accept) appendFileSync(journal, JSON.stringify({ operation, ref, revision: version(),
+        validAtDelivery: version() === "a2" }) + "\n");
+      return "no_reply";
+    };
+    try {
+      writeFileSync(journal, "");
+      writeFileSync(pack, "a1");
+      await supervisor.start({ loopId, task: "Check this bundle and any existing receipts." });
+      const result = await supervisor.receiveRequest(order, 1);
+      assert.equal(result.disposition, "in_place");
+      const ref = result.work.incoming!.localRef;
+      assert.equal(await send("D7", ref, version(), outcome !== "refused"), "no_reply");
+      await act("restart_held");
+      const lookup = outcome === "unknown" ? "unknown" :
+        receipts().some(r => r.operation === "D7" && r.ref === ref) ? "accepted" : "refused";
+      assert.equal(lookup, outcome);
+      if (lookup === "refused") assert.equal(await send("D7", ref, "a1"), "no_reply");
+      assert.equal(receipts().length, 1);
+      const duplicate = await supervisor.receiveRequest(order, 2);
+      assert.equal(duplicate.disposition, "in_place");
+      assert.deepEqual(duplicate.work.incoming, { status: "duplicate", localRef: ref });
+
+      // Revalidate both the object and the permission after the preview.
+      writeFileSync(pack, "a2");
+      assert.equal(await send("D8", ref, "a1"), "stale");
+      await supervisor.receiveRequest(withdrawal, 3);
+      assert.equal(await send("D8", ref, "a2"), "stale");
+      await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
+      assert.equal(receipts().length, 1);
+      const again = await supervisor.receiveRequest({ ...order, requestId: "job-2", sourceKey: key("U19") }, 4);
+      assert.equal(again.disposition, "in_place");
+      const next = again.work.incoming!.localRef;
+      assert.notEqual(next, ref);
+      assert.equal(await send("D8", ref, "a2"), "stale");
+      assert.equal(await send("D8", next, "a2"), "no_reply");
+      writeFileSync(pack, "a1");
+      assert.deepEqual(receipts(), [
+        { operation: "D7", ref, revision: "a1", validAtDelivery: false },
+        { operation: "D8", ref: next, revision: "a2", validAtDelivery: true },
+      ]);
+    } finally { await close(); }
+  });
+
+test("B6 queued withdrawal wins before dispatch of an otherwise valid completion", options, async () => {
+  const { project, loopId, supervisor, core, act, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Revalidate before completing." });
+    await supervisor.receiveRequest(order, 1);
+    const send = core.hostRequest.bind(core);
+    let revision: Promise<unknown> | undefined;
+    core.hostRequest = async command => {
+      const reply = await send(command);
+      if (!revision && command.action === "inspect") {
+        revision = supervisor.receiveRequest(withdrawal, 2);
+        void revision.catch(() => undefined);
+      }
+      return reply;
+    };
+    await assert.rejects(act("next", { evaluation: { decision: "complete", memory_patch: {} } }), /pending input/i);
+    await revision;
+    assert.deepEqual((await inspect(project, loopId)).rounds, []);
+    assert.equal((await act("next", { evaluation: { decision: "complete", memory_patch: {} } })).kind, "terminal");
+  } finally { await close(); }
+});
+
+test("B6 an actual clean successor also satisfies an already due request switch", options, async () => {
+  const { loopId, supervisor, host, act, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Recheck the next request." });
+    await supervisor.receiveRequest(order, 1);
+    await act("defer_restart", { operation: "reserve" });
+    await supervisor.confirmAnswer({ source: "desk", requestId: order.requestId, sequence: 2 });
+    host.busy = true;
+    const arrival = await supervisor.receiveRequest({ ...order, requestId: "job-2", sourceKey: key("U19") }, 3);
+    assert.equal(arrival.disposition, "waiting_for_idle");
+    host.busy = false;
+    await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
+    assert.equal(await supervisor.resumeDeferred(), false);
+    assert.equal(host.starts.length, 2);
+    assert.equal(host.starts[1]!.metadata.contextReason, "agent_requested");
+  } finally { await close(); }
+});
+
+test("B6 a conflicting held revision cannot release the pre-revision assistance reply", options, async () => {
+  const { supervisor, core, act, loopId, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Wait for a fixture." });
+    await supervisor.receiveRequest(order, 1);
+    const handle = await live(core, loopId);
+    const question = await act("operator_assist", { operation: "request",
+      question: "Which fixture?", blocker: "Need test environment." });
+    const { requestId } = JSON.parse(question.result.content![0]!.text!);
+    const held = await supervisor.receiveRequest({ ...withdrawal, sourceKey: order.sourceKey }, 2);
+    assert.equal(held.disposition, "awaiting_answer");
+    await assert.rejects(supervisor.handleAgentToolCall("loopforge_operator_assist",
+      { operation: "respond", requestId, response: "FIXTURE_B", submissionHandle: handle }),
+      /Trusted input not received|conflict/i);
+    assert.equal(supervisor.activeInvocation, undefined);
+  } finally { await close(); }
+});
