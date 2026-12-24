@@ -34,7 +34,10 @@ Claude transcript. Reuse does not promise that an external server will never
 disconnect or reset its internal state.
 `providerCacheTelemetry` is false: no provider cache metric is collected.
 
-The `SessionStart` hook returns a fixed-shape host-boundary note. It marks
+On startup, resume or replacement, the `SessionStart` hook returns a
+fixed host-boundary note. The separate compact hook path reads the current
+held work again and requires matching handles, snapshot and execution owner.
+The startup note marks
 prior conversation unavailable for a clean session and available when resuming
 the exact existing Claude transcript. On startup and clear, a fixed transport
 note points to the live status handle view: the initial prompt arrives as
@@ -52,8 +55,9 @@ missing, changed or timed-out delivery fails closed. Reuse can retry from a
 new host only after confirmed exit. This confirms hook-observed input, not
 provider receipt or model comprehension. Claude Code 2.1.332 on Windows
 can insert a trailing LF in a long paste that lacks one. The adapter never
-trims or normalizes it: the mismatch requires confirmed-exit fallback. The digest is volatile transport
-state and never enters LoopForge history. Ordinary later operator messages
+trims or normalizes it: the mismatch requires confirmed-exit fallback. The local hook comparison uses transient state. The core stores its corresponding
+prompt hash and operation in durable session control for handoff checks.
+Ordinary later operator messages
 remain possible. See [architecture](./ARCHITECTURE.md) for the state boundary.
 
 ## Launch settings
@@ -170,8 +174,9 @@ This is experimental forwarding code outside the production driver. Ordinary
 start/resume still forwards native provider identity unchanged and collects
 no usage telemetry. Do not describe the experiment as a shipped runtime feature.
 
-The recorded native validation environment is Windows, Node.js 24.16.0 and
-Claude Code 2.1.323, with a local scripted Anthropic-compatible endpoint.
+The 4.2.0 handoff tests ran on Windows with Node.js 24.16.0 and Claude
+Code 2.1.353 using a local scripted endpoint. Version 2.1.323 is the earlier
+driver baseline. See the [validation checklist](./RELEASE-CHECKLIST.md).
 The runtime declares Node.js >=18. Linux/macOS and other Node/CLI versions
 need their own acceptance run; they are not certified by this Windows run.
 

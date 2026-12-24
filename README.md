@@ -20,15 +20,23 @@ local provider. Install dependencies on each platform with `npm ci` because
 `node-pty` uses native binaries. Check the Node.js requirement of your
 Claude Code installer separately.
 
-Clone the repository, then install and build:
+Build the [core](https://github.com/kyrielrving11/LoopForge#install) and adapter in sibling
+directories. If a checkout already exists, use it and skip its clone command.
+Use the same PowerShell window for the following steps.
 
 ```powershell
+git clone https://github.com/kyrielrving11/LoopForge.git
 git clone https://github.com/kyrielrving11/LoopForgeAdapter.git
-cd LoopForgeAdapter
+Set-Location LoopForge/loopforge
 npm ci
 npm run build
-node dist/src/cli.js help
-node dist/src/cli.js start --workspace "C:\path\to\project" --loopforge-cli "C:\path\to\LoopForge\loopforge\dist\cli.js" --task "Implement the requested change"
+$Core = (Resolve-Path ./dist/cli.js).Path
+node $Core --version
+Set-Location ../../LoopForgeAdapter
+npm ci
+npm run build
+$Adapter = (Resolve-Path ./dist/src/cli.js).Path
+node $Adapter help
 ```
 
 Run `claude` in the target workspace first to complete authentication, provider
@@ -36,7 +44,24 @@ setup and workspace trust. Provider environment variables are inherited. For
 DeepSeek, use its [official Claude Code integration guide](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/claude_code).
 The adapter does not automatically load `.env` files.
 
-After building, `npm install -g .` makes `loopforge-adapter` available as a
+Replace the path below with the existing project. Check the doctor's report
+before starting the task. `init` installs the optional Forge skill and creates
+a missing project policy. Skip its printed MCP registration example. The
+adapter owns the private LoopForge connection.
+
+```powershell
+Set-Location 'C:\work\my-project'
+$Project = (Get-Location).Path
+node $Core init --client claude --workspace $Project
+node $Core doctor --json
+node $Adapter start --workspace $Project --loopforge-cli $Core --task "Fix duplicate imports" --criterion "Both import paths keep one row per ID" --constraint "Preserve the public API"
+```
+
+Record the printed LoopForge loop ID and Claude session ID separately.
+The task runs in the specified project. Keep both tool checkouts outside it.
+For an existing loop, use the resume command below in place of `start`.
+
+From the adapter checkout, `npm install -g .` makes `loopforge-adapter` available as a
 command. This repository is prepared for source installation; it does not
 assert that `loopforge-adapter` is published on npm.
 
@@ -69,7 +94,8 @@ does not replay previous dialogue, tool outputs or uncommitted reasoning; an
 explicit `--claude-session-id` resume keeps that native transcript. Round facts
 come from LoopForge's current prompt and live schemas. The adapter keeps structured
 metadata for routing but exposes only a fixed host-boundary note to the model;
-handles, IDs and dynamic round metadata are not replayed as memory. Host reuse
+the initial note excludes handles, IDs and dynamic round metadata.
+After compaction the host separately supplies the verified current work. Host reuse
 does not preserve implicit model habits or guarantee KV/prefix cache hits.
 
 For selected static skill/tool documentation, repeat `--capability-file FILE`.
@@ -83,13 +109,16 @@ Record the printed `LoopForge loop: <id>`. Press Ctrl+C to request a pause;
 resume later with:
 
 ```powershell
-loopforge-adapter resume --workspace "C:\path\to\project" --loop-id loop-... --claude-runtime reuse
+$LoopId = Read-Host "LoopForge loop ID"
+node $Adapter resume --workspace $Project --loopforge-cli $Core --loop-id $LoopId
 ```
 
-To continue a still-available Claude transcript after the adapter process has
-ended, add `--claude-session-id ID` using the ID printed when that Claude
-session started. The adapter resumes that exact model session without
-reporting `invocationLost` to LoopForge.
+The default resume declares a lost conversation. To reconnect a still-available
+Claude transcript, add `--claude-session-id ID` instead of declaring loss.
+A fresh boundary refuses an old transcript. In a new shell restore the absolute
+paths in `$Core`, `$Adapter` and `$Project`. Repeat any MCP and capability
+options used at startup. Run `node $Core inspect $LoopId --json` in the project
+to check a paused or uncertain result before repeating work.
 
 Add `--loopforge-cli` again if LoopForge is not installed. Ordinary MCP servers
 require an explicit `--mcp-config FILE`; the adapter supplies its own private

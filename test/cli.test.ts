@@ -47,6 +47,11 @@ test("CLI builds start input without reinterpreting LoopForge fields", () => wor
   assert.equal(parsed.loopforgeCommand, "loopforge");
 }));
 
+test("CLI rejects the unsupported plan source before starting the host", () => {
+  assert.throws(() => parseCli(["start", "--task", "ship", "--plan-source", "plan.md"]),
+    /Unknown option: --plan-source/);
+});
+
 test("CLI preserves exact resume JSON and custom LoopForge entrypoint", () => workspace((directory) => {
   const parsed = parseCli([
     "resume",

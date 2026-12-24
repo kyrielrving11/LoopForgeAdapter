@@ -43,8 +43,9 @@ MCP configuration. They do not pass through the LoopForge client.
    supervisor retains metadata for context classification and loop/session
    routing; it is never replayed as model memory.
 3. Start Claude in the same workspace. The prompt text is passed without
-   adapter rewriting. `SessionStart` supplies one fixed host-boundary note;
-   dynamic round metadata is excluded because the prompt already carries the
+   adapter rewriting. At startup and replacement `SessionStart` supplies
+   one fixed host-boundary note.
+   Dynamic round metadata is excluded because the prompt already carries the
    authoritative context boundary.
    Wait for the current session's `UserPromptSubmit` digest to match the
    pending prompt before returning the invocation or authorizing tools.
@@ -79,11 +80,14 @@ delivery timeouts keep tools closed and fail the invocation. An old-session
 receipt cannot confirm a new delivery, even for identical prompt text.
 Later operator messages remain ordinary interactive input.
 
-The receipt proves that Claude's submission hook observed the expected input;
-it does not prove provider receipt or model understanding. This transport
-digest is not LoopForge's `promptHash`, never enters LoopForge calls or the
-Vault, and is not a second prompt/history store. The short PTY input gaps are
-delivery pacing; they are never treated as confirmation.
+The receipt confirms that Claude's hook observed the expected input.
+Provider receipt, model understanding and business delivery remain separate
+questions. The adapter compares its pending digest in memory. The core
+independently binds the UTF-8 prompt hash to the held transaction, operation,
+generation and native instance in durable session control. The supervisor
+activates that matching operation only after the hook check. A lost reply
+can then be reconciled against the core. The adapter keeps no second store
+of prompts. PTY pacing alone cannot establish delivery.
 
 Native Claude session IDs, adapter invocation IDs and LoopForge loop/session
 IDs are different identities. A new native session does not reset the

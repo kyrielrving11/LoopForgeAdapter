@@ -30,7 +30,6 @@ Options:
   --input-file FILE               Read the exact start/resume object from a JSON file
   --task TEXT                     Convenience field for start
   --loop-id ID                    Durable LoopForge id for start/resume
-  --plan-source FILE              Convenience field for start
   --constraint TEXT               Convenience field for start (repeatable)
   --criterion TEXT                Convenience field for start (repeatable)
   --invocation-lost               Convenience field for resume
@@ -98,7 +97,6 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   let inputFile: string | undefined;
   let task: string | undefined;
   let loopId: string | undefined;
-  let planSource: string | undefined;
   const constraints: string[] = [];
   const criteria: string[] = [];
   let invocationLost = false;
@@ -148,8 +146,6 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
       [task, index] = value(args, index, flag);
     } else if (flag === "--loop-id") {
       [loopId, index] = value(args, index, flag);
-    } else if (flag === "--plan-source") {
-      [planSource, index] = value(args, index, flag);
     } else if (flag === "--constraint") {
       const item: string = value(args, index, flag)[0];
       index += 1;
@@ -177,7 +173,7 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   if (mcpConfigPath !== undefined) mcpConfigPath = path.resolve(mcpConfigPath);
   if (inputJson !== undefined && inputFile !== undefined) throw new Error("Use only one of --input-json and --input-file");
   const convenienceUsed = task !== undefined || loopId !== undefined ||
-    planSource !== undefined || constraints.length > 0 || criteria.length > 0 || invocationLost ||
+    constraints.length > 0 || criteria.length > 0 || invocationLost ||
     currentUserInstruction !== undefined;
   if ((inputJson !== undefined || inputFile !== undefined) && convenienceUsed) {
     throw new Error("Do not combine --input-json/--input-file with convenience input flags");
@@ -190,7 +186,6 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
     if (!task) throw new Error("start requires --task, --input-json, or --input-file");
     input = { task };
     if (loopId !== undefined) input.loopId = loopId;
-    if (planSource !== undefined) input.planSource = planSource;
     if (constraints.length > 0) input.constraints = constraints;
     if (criteria.length > 0) input.criteria = criteria;
   } else {

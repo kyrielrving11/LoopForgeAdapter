@@ -44,10 +44,18 @@ host, and invalid/oversized text is never silently truncated. These checks
 do not measure task continuity or provider costs; see the separate
 [long-task comparison plan](./LONG-RUN-EVALUATION.zh-CN.md).
 
-The model-visible `SessionStart` context is a fixed projection. Verify that it
-contains only the host boundary and excludes LoopForge handles, IDs, guidance,
-round facts and changing boundary labels. The supervisor must retain the full
-structured metadata needed for routing and exact submission forwarding.
+Check startup and compaction separately.
+
+- At startup, resume and replacement, the `SessionStart` note excludes handles,
+  IDs, guidance, round facts and changing boundary labels. The supervisor keeps
+  the structured metadata needed for routing.
+- On compact, verify that the hook receives the current held work and that the
+  handle and execution owner match before and after the read. Check a second
+  compact after a Dream or trusted withdrawal. Refuse changed snapshots.
+- With the CLI, inspect the visible tools for `loopforge_restart_held`. The
+  private control channel, lifecycle tools and `loopforge_defer_restart` must
+  remain outside the model's tool list. A trusted embedding can additionally
+  offer deferred restart when it can attest requests and answer delivery.
 
 `npm pack` runs `prepack` to build from a clean `dist`. The package allowlist
 includes `dist/src/`, README, public documentation and LICENSE; source and

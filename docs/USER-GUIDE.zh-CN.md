@@ -31,17 +31,38 @@ Claude Code 2.1.353 和本地模拟模型服务。Linux 和 macOS 尚需单独�
 
 ## 2. 从源码安装
 
-下载源码后进入本项目目录执行：
+下面把[核心](https://github.com/kyrielrving11/LoopForge/blob/main/README.zh-CN.md)和适配器放在同一父目录中。已检出源码时跳过对应的克隆命令。从两个工具目录的上级目录执行，先确认核心版本输出为 `4.2.0`。
 
 ```powershell
+git clone https://github.com/kyrielrving11/LoopForge.git
 git clone https://github.com/kyrielrving11/LoopForgeAdapter.git
-cd LoopForgeAdapter
+Set-Location LoopForge/loopforge
 npm ci
-npm test
-node dist/src/cli.js help
+npm run build
+$Core = (Resolve-Path ./dist/cli.js).Path
+node $Core --version
+Set-Location ../../LoopForgeAdapter
+npm ci
+npm run build
+$Adapter = (Resolve-Path ./dist/src/cli.js).Path
+node $Adapter help
 ```
 
-`npm test` 会先清理旧 `dist` 并构建，再运行单元测试。只构建可用
+在同一个 PowerShell 窗口切换到实际工作区。将目录和示例任务替换为自己的内容，先看 `doctor` 结果，再执行最后一行。最后一行会启动真实的 Claude 会话，使用本机配置的模型服务。
+
+```powershell
+Set-Location 'C:\work\my-project'
+$Project = (Get-Location).Path
+node $Core init --client claude --workspace $Project
+node $Core doctor --json
+node $Adapter start --workspace $Project --loopforge-cli $Core --task "修复重复导入" --criterion "两个导入入口都按 ID 去重" --constraint "保持公开 API 不变"
+```
+
+`init` 将可选的 Forge 技能装到用户的 `~/.claude/skills/forge/`，并在工作区缺少策略时创建模板。已有策略不会被覆盖。报告 `Stale:` 时先备份自己的改动，再按需加 `--force` 更新技能。适配器自己建立专用连接，跳过 `init` 打印的手动 MCP 注册示例，也不要在 `--mcp-config` 中再配置 LoopForge。
+
+如果只需验证安装，到 `doctor` 即可。已启动任务可以直接看[暂停和恢复](#4-暂停和恢复)。新开终端后重新设置 `$Core`、`$Adapter` 和 `$Project` 三个绝对路径。
+
+回到适配器源码目录后，`npm test` 会先清理旧 `dist` 并构建，再运行单元测试。只构建可用
 `npm run build`。`node_modules/` 和 `dist/` 不需要上传 GitHub。
 如果 npm 策略拦截了依赖安装脚本，需按本机 npm 的规则允许
 `node-pty` 安装；不能在原生依赖未安装成功时声称宿主可用。
@@ -59,7 +80,7 @@ loopforge-adapter help
 
 ## 3. 启动任务
 
-LoopForge 已安装时：
+以下是第 2 节启动命令的替代写法，同一个任务只启动一次。已安装全局命令时可执行以下命令。
 
 ```powershell
 loopforge-adapter start --workspace "C:\work\my-project" --task "实现所需功能" --claude-runtime reuse
@@ -74,11 +95,17 @@ loopforge-adapter start --workspace "C:\work\my-project" --loopforge-cli "C:\wor
 工作区必须存在。适配器与 LoopForge MCP 均使用该工作区；切换会话
 不会撤销或清理其中的修改。适配器不会决定完成条件，也不会代替
 Agent 编写轮次提交。LoopForge 字段含义以其实时工具 schema、提示词
-和 `submission_guidance` 为准。
+和 `guidanceId` 为准。
 
-模型判断轮次事实只依据 LoopForge 当前提示词和实时 MCP schema。结构化
-metadata 留在适配器的易失路由路径中；模型只接收固定的宿主边界说明，
-不包含轮次 ID、提交句柄、guidance 或动态边界原因。
+首次启动和切换会话时，适配器给模型固定的宿主说明和核心生成的工作提示。初始提示可以不带 `submissionHandle`。模型可用提示中的 `loopId` 调用 `loopforge_status(loopId, view="handle")`，写入时原样带回当前句柄。适配器管理启动、暂停、恢复和停止。任务中的普通聊天与 `--current-user-instruction` 均不能自行签发可信请求身份。
+
+| 情况 | 应当怎样继续 |
+| --- | --- |
+| 对话刚被压缩 | 适配器读回同一快照的 `current`，前后核对句柄和执行者。轮次、尝试和会话都不变。 |
+| 想换个干净对话继续本次尝试 | 模型可调用 `loopforge_restart_held`，沿用工作区，无需交轮。 |
+| 阶段工作已完成，整体任务未完成 | 由模型在 `continue` 中选择下一轮是否沿用对话。选择 `fresh_invocation` 才要求下一轮重开。 |
+| 等待可以补充的人工信息 | 可用 `loopforge_operator_assist` 暂停并接收答复。`blocked` 会结束本次 loop。 |
+| 没收到提交回包，或接管未确认 | 先核对会话、提交记录和外部回执，避免重复执行已经完成的动作。 |
 
 | 模式 | 行为 | 适用场景 |
 | --- | --- | --- |
@@ -92,8 +119,7 @@ metadata 留在适配器的易失路由路径中；模型只接收固定的宿�
 两种模式都还需要当前会话的 `UserPromptSubmit` hook 确认提示词
 哈希完全一致，才会宣告调用就绪并开放工具。比较不去除空格，也不
 转换换行；缺失、不一致或超时都会阻止继续。reuse 可在确认宿主退出
-后走重启路径。哈希只保存在内存，不写入 LoopForge 历史；它证明
-hook 观察到了完整输入，不代表供应商已接收或模型已理解。
+后走重启路径。宿主用内存中的待确认摘要进行比较。核心另在会话控制记录中持久化操作 ID、代次、执行实例和提示词哈希，便于中断后对账。确认只说明 hook 观察到了预期输入，无法证明模型理解或外部业务已经完成。
 
 LoopForge 的 `same_invocation`（L1）和 `same_round_retry`（L0）都作为
 `loopforge_next` 的 MCP 返回值交给当前 Claude session，适配器不清空会话、
@@ -130,10 +156,13 @@ Claude 一次回答结束不代表 LoopForge 轮次完成。当前调用收到�
 你继续输入；没有交互终端的运行会停止宿主、请求暂停，并以退出码 1
 返回。适配器不自动续写、提交或推进轮次。API 的重试仍由 Claude
 控制，`StopFailure` 在宿主结束重试后才会触发。
-稍后在相同工作区恢复：
+第 2 节的源码方式可以直接沿用原路径。先从终端记录中复制 LoopForge loop ID，检查状态，再按需恢复。
 
 ```powershell
-loopforge-adapter resume --workspace "C:\work\my-project" --loop-id loop-... --claude-runtime reuse
+Set-Location $Project
+$LoopId = Read-Host "LoopForge loop ID"
+node $Core inspect $LoopId --json
+node $Adapter resume --workspace $Project --loopforge-cli $Core --loop-id $LoopId
 ```
 
 如果启动时用了 `--loopforge-cli`、`--mcp-config` 或 `--capability-file`，恢复时也需传入。
@@ -142,10 +171,11 @@ CLI 默认向 LoopForge 声明 `invocationLost: true`，由 LoopForge
 Claude session ID：
 
 ```powershell
-loopforge-adapter resume --workspace "C:\work\my-project" --loop-id loop-... --claude-session-id <claude-session-id>
+$ClaudeId = Read-Host "Claude session ID"
+node $Adapter resume --workspace $Project --loopforge-cli $Core --loop-id $LoopId --claude-session-id $ClaudeId
 ```
 
-此时适配器执行 `claude --resume <id>`，并向 LoopForge 传 `invocationLost: false`；
+这是上一条恢复命令的替代用法。不要同时执行两种恢复，也不要将 `--claude-session-id` 和 `--invocation-lost` 混用。此时适配器执行 `claude --resume <id>`，并向 LoopForge 传 `invocationLost: false`；
 恢复到的 prompt 必须是 `same_invocation` 或 `same_round_retry`。如果 LoopForge
 返回 `fresh_invocation`，适配器会拒绝把旧 transcript 带入新边界。适配器退出且
 没有可恢复的 Claude session 时，才使用默认的 `invocationLost: true`。LoopForge
@@ -256,6 +286,8 @@ LoopForge 治理工具。`CronCreate` 暂不可用，因为适配器无法观测
 | --- | --- |
 | `--workspace DIR` | 目标工作区，默认当前目录 |
 | `--claude-runtime restart\|reuse` | 宿主模式，默认 restart |
+| `--timeout-seconds N` | 可选计时，从首次确认投递起算，到期请求暂停，默认不限时 |
+| `--claude-session-id ID` | 仅用于 resume，指定恢复的 Claude 原生会话 |
 | `--mcp-config FILE` | 显式的普通 MCP 服务配置 |
 | `--capability-file FILE` | 显式预加载 UTF-8 能力原文，可重复；渲染后合计不超过 64 KiB |
 | `--loopforge-cli FILE` | 使用指定 LoopForge `dist/cli.js` |
@@ -263,13 +295,15 @@ LoopForge 治理工具。`CronCreate` 暂不可用，因为适配器无法观测
 | `--input-json JSON`、`--input-file FILE` | 原样传给 start/resume 的对象，二选一 |
 | `--task TEXT` | start 简便输入 |
 | `--loop-id ID` | start/resume 简便输入 |
-| `--plan-source FILE` | start 简便输入 |
 | `--constraint TEXT`、`--criterion TEXT` | start 简便输入，可重复 |
-| `--invocation-lost`、`--current-user-instruction TEXT` | resume 简便输入 |
+| `--invocation-lost`、`--current-user-instruction TEXT` | resume 简便输入。后者作为未核实转述保存，不授予权限 |
 
 精确 JSON 输入不能与简便输入参数混用，但可与工作区、宿主、MCP
-和 LoopForge 启动参数搭配。复杂配置优先写入 JSON 文件，例如
-`{"task":"实现所需功能"}`，然后使用：
+和 LoopForge 启动参数搭配。4.2.0 启动对象只接受 `task`、`loopId`、`constraints`、`criteria` 和 `criterionBindings`。需要引用计划时，可以在任务中明确让模型读取工作区内的文件。将下例保存为 `C:\work\start.json` 后使用 `--input-file` 启动。
+
+```json
+{"task":"阅读 plan.md 并修复两个导入入口","criteria":["导入结果中没有重复 ID"],"constraints":["保持公开 API 不变"]}
+```
 
 ```powershell
 loopforge-adapter start --workspace "C:\work\my-project" --input-file "C:\work\start.json"

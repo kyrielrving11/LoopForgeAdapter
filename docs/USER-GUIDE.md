@@ -27,17 +27,45 @@ should follow its [official integration guide](https://api-docs.deepseek.com/zh-
 The adapter does not load `.env` automatically or maintain a provider-key
 store. Keep real credentials out of committed examples and MCP files.
 
-Clone the repository, then enter the adapter checkout:
+Build the [core](https://github.com/kyrielrving11/LoopForge#install) and adapter in sibling
+directories. Skip either clone command for a checkout you already have.
+Check that the core reports 4.2.0. Use one PowerShell window.
 
 ```powershell
+git clone https://github.com/kyrielrving11/LoopForge.git
 git clone https://github.com/kyrielrving11/LoopForgeAdapter.git
-cd LoopForgeAdapter
+Set-Location LoopForge/loopforge
 npm ci
-npm test
-node dist/src/cli.js help
+npm run build
+$Core = (Resolve-Path ./dist/cli.js).Path
+node $Core --version
+Set-Location ../../LoopForgeAdapter
+npm ci
+npm run build
+$Adapter = (Resolve-Path ./dist/src/cli.js).Path
+node $Adapter help
 ```
 
-Tests build first; `npm run build` builds without running tests. The build
+Replace the path with an existing project. Review the doctor report
+before starting. The last line runs a real Claude session using the
+configured provider. Stop after `doctor` for an installation check.
+
+```powershell
+Set-Location 'C:\work\my-project'
+$Project = (Get-Location).Path
+node $Core init --client claude --workspace $Project
+node $Core doctor --json
+node $Adapter start --workspace $Project --loopforge-cli $Core --task "Fix duplicate imports" --criterion "Both import paths keep one row per ID" --constraint "Preserve the public API"
+```
+
+`init` installs the optional Forge skill under `~/.claude/skills/forge/`
+and creates a missing workspace policy. Back up local changes before using
+`--force` to refresh a stale skill. Existing policies are preserved. Skip
+manual registration in the printed init example and omit LoopForge from
+`--mcp-config`. The adapter supplies its own connection. The other start
+commands below are alternatives. Restore these path variables in a new shell.
+
+In the adapter checkout, `npm test` builds before running tests. The build
 cleans old `dist` output. If npm blocks dependency install scripts, allow
 `node-pty` installation under your local npm policy. Its native PTY component
 must be available. Windows uses ConPTY.
@@ -79,7 +107,8 @@ and resume. Initial prompt delivery omits the submission handle. To retrieve
 it, call `loopforge_status` with `view="handle"` and the prompt's `loopId`.
 
 Record the printed `LoopForge loop: <id>`. Ctrl+C requests host shutdown and a
-LoopForge pause; check the returned pause result. Resume in the same workspace:
+LoopForge pause. Check the returned pause result before resuming in the
+same workspace.
 
 A native `Stop` or `StopFailure` means a Claude turn ended, not that the
 LoopForge round completed. If the round remains open, an interactive terminal
@@ -89,13 +118,18 @@ It never invents a continuation, submission or round advance. Claude still
 owns API retry timing; `StopFailure` arrives after those retries end.
 
 ```powershell
-loopforge-adapter resume --workspace "C:\work\my-project" --loop-id loop-... --claude-runtime reuse
+Set-Location $Project
+$LoopId = Read-Host "LoopForge loop ID"
+node $Core inspect $LoopId --json
+node $Adapter resume --workspace $Project --loopforge-cli $Core --loop-id $LoopId
 ```
 
 Supply the same `--loopforge-cli`, `--mcp-config` and `--capability-file` options again if required.
-The CLI defaults to `invocationLost: true`, letting LoopForge reconstruct
-the current invocation. When the existing Claude session is still resumable,
-pass its ID printed at startup with `--claude-session-id ID`; the adapter runs
+Use the LoopForge ID for the durable task. The Claude session ID identifies
+a particular transcript. For transcript resume, add `--claude-session-id ID`
+to the command above and omit `--invocation-lost`. Run only one resume path.
+With no transcript ID the CLI defaults to `invocationLost: true`, allowing
+LoopForge to rebuild the current work. With a transcript ID, the adapter runs
 `claude --resume ID` and sends `invocationLost: false`. This is accepted only
 for `same_invocation` or `same_round_retry` prompts. If the session is gone,
 use the default cold recovery. LoopForge still decides whether its loop is
@@ -109,6 +143,16 @@ idle transaction. A newer revision, a busy session or a lost lease prevents
 the pause. If the adapter reports an unconfirmed pause, inspect the loop
 before retrying. Older cores receive no automatic pause request. For a
 fresh prompt refused with a transcript ID, retry without `--claude-session-id`.
+
+### Which operation fits the situation?
+
+| Situation | Action |
+| --- | --- |
+| Claude compressed the conversation | Read back the same held work. Keep the current attempt and session. |
+| A new conversation is useful immediately | The model may use `loopforge_restart_held` with the current handle. No submission is needed. |
+| A coherent result is ready, with more work ahead | Submit `continue` and choose `next_context` for the successor. |
+| A person can supply missing information | Use `loopforge_operator_assist` for a temporary wait. A `blocked` decision ends the loop. |
+| A submission reply was lost | Check the session receipt, history and external state before repeating actions. |
 
 ## Choose a runtime mode
 
@@ -124,9 +168,10 @@ disconnect or reset itself; reuse does not guarantee its availability.
 Both modes also wait for the current session's `UserPromptSubmit` hook to
 confirm the exact prompt digest before declaring readiness or permitting
 tools. Whitespace and newlines are not normalized. A missing or different
-receipt fails closed; reuse can fall back to a confirmed host restart. The
-digest is volatile and never becomes LoopForge history. This checks input
-observed by the hook, not provider receipt or model understanding.
+receipt blocks execution. Reuse can fall back to a confirmed host restart.
+The adapter compares the hook digest with the pending digest in memory. The core persists the operation,
+generation, instance and prompt hash in session control for reconciliation.
+Hook confirmation only establishes which input reached the host.
 
 On Windows, the adapter measures the escaped PTY command line. If adding
 the prompt exceeds the process limit, it starts Claude without that argument,
@@ -145,8 +190,9 @@ can retain the original L2 label. When the session and round match and
 there is no submission receipt, the adapter refreshes the current prompt
 in place. Use the latest returned `submissionHandle` for the next submission.
 
-An applied Dream with `delivery="effect"` returns a receipt and a new handle
-without repeating the prompt. If Claude compacts the conversation, the
+An applied Dream can return just a receipt and new handle when
+`delivery="effect"` is requested. Inspect the actual result because the core
+can fall back to full delivery. If Claude compacts the conversation, the
 adapter reads the latest `view="current"` between matching handle reads.
 It repeats this on every compact event. To change conversation without
 submitting, use `loopforge_restart_held` with the live submission handle.
@@ -278,6 +324,7 @@ Use `loopforge-adapter help` or root `--help`. `start --help` is not supported.
 | --- | --- |
 | `--workspace DIR` | Target workspace; defaults to cwd |
 | `--claude-runtime restart\|reuse` | Host mode; defaults to restart |
+| `--timeout-seconds N` | Optional pause timer starting at first confirmed delivery. Disabled by default. |
 | `--claude-session-id ID` | Resume an existing Claude transcript with `resume` |
 | `--mcp-config FILE` | Explicit ordinary MCP configuration |
 | `--capability-file FILE` | Repeatable original UTF-8 capability references; 64 KiB total rendered limit |
@@ -286,13 +333,19 @@ Use `loopforge-adapter help` or root `--help`. `start --help` is not supported.
 | `--input-json JSON`, `--input-file FILE` | Exact start/resume object; choose one |
 | `--task TEXT` | Convenience start input |
 | `--loop-id ID` | Convenience start/resume input |
-| `--plan-source FILE` | Convenience start input |
 | `--constraint TEXT`, `--criterion TEXT` | Repeatable convenience start inputs |
-| `--invocation-lost`, `--current-user-instruction TEXT` | Convenience resume inputs |
+| `--invocation-lost`, `--current-user-instruction TEXT` | Resume inputs. The latter is an unverified relay and cannot grant authority. |
 
 Exact JSON input cannot be combined with convenience inputs. Host, workspace,
 MCP and LoopForge process options remain available. For complex input, create
-a JSON file such as `{"task":"Implement the requested change"}`:
+a JSON file. The 4.2.0 start fields are `task`, `loopId`, `constraints`,
+`criteria` and `criterionBindings`. Put any plan instructions in the task
+or point to a file the agent should read. For example, save the following
+as `C:\work\start.json`.
+
+```json
+{"task":"Read plan.md and fix both import paths","criteria":["No duplicate IDs"],"constraints":["Keep the public API"]}
+```
 
 ```powershell
 loopforge-adapter start --workspace "C:\work\my-project" --input-file "C:\work\start.json"
