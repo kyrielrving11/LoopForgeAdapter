@@ -103,6 +103,8 @@ for (const reuseProcess of [false, true]) test(`Claude receives a held restart a
       assert.equal(JSON.parse(text).stopReason, "completed");
       assert.equal(step, requests);
       assert.equal(starts, reuseProcess ? 1 : 2 * rounds - 1);
+      assert.deepEqual(audit.filter(e => e.type === "handoff_result").map(e => [e.cause, e.sessionChanged]),
+        Array.from({ length: rounds - 1 }, () => [["agent_restart_held", true], ["successor", true]]).flat());
       assert.deepEqual(audit.filter(e => e.type === "next_result").map(e => [e.route, e.sessionChanged]),
         [...Array.from({ length: rounds - 1 }, () => [["deliver", false], ["handoff", true]]).flat(),
           ["terminal", undefined]]);

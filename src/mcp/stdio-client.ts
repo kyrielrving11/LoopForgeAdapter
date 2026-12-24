@@ -138,10 +138,12 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   }
 
   private async startTransport(): Promise<void> {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...this.options.env };
+    delete env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG;
+    if (this.channel) env.LOOPFORGE_HOST_CHANNEL = this.channel;
     const spawnOptions = {
       ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }),
-      env: { ...process.env, ...this.options.env,
-        ...(this.channel ? { LOOPFORGE_HOST_CHANNEL: this.channel } : {}) },
+      env,
       stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
     };
     const child = this.spawnProcess(this.options.command, this.options.args ?? [], spawnOptions);

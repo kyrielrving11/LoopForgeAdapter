@@ -5,7 +5,8 @@ import { restoreCurrent } from "./mcp/restore.js";
 import { RequestBoundary, type AnswerReceipt, type TrustedRequest } from "./request-boundary.js";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason } from "./host/contracts.js";
+import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason, TurnEnd } from "./host/contracts.js";
+import { contextReason, label, ToolObserver, type ToolAudit } from "./tool-audit.js";
 import { LoopForgeMcpBridge, type BridgeCallResult, type LoopForgeMcpClient } from "./mcp/bridge.js";
 import { BridgeControlServer, type BridgeControlRequest, type BridgeControlResponse, type BridgeToolDecision } from "./mcp/control.js";
 import { classifyLoopForgePromptResult, type McpToolResult } from "./mcp/loopforge-result.js";
@@ -48,9 +49,9 @@ export interface SupervisorOptions {
   onAudit?: (event: SupervisorAuditEvent) => void;
 }
 
-export interface SupervisorAuditEvent {
+export type SupervisorAuditEvent = (ToolAudit | {
   [key: string]: unknown;
-  type: "loopforge_request" | "prompt_result" | "next_result";
+  type: "loopforge_request" | "prompt_result" | "next_result" | "handoff_result";
   tool: string;
   invocationLost: boolean;
   invocationLostExpected?: boolean;
@@ -63,11 +64,13 @@ export interface SupervisorAuditEvent {
   level?: string;
   promptSha256?: string;
   promptUtf8Bytes?: number;
-  route?: string;
   previousSessionHash?: string;
   currentSessionHash?: string;
+}) & {
+  cause?: "agent_restart_held" | "next_request" | "successor" | "redo";
+  route?: string;
   sessionChanged?: boolean;
-}
+};
 
 /**
  * Owns orchestration only. LoopForge remains authoritative for lifecycle and
@@ -89,6 +92,7 @@ export class LoopForgeSupervisor {
   private readonly resumeSessionId: string | undefined;
   private readonly onTerminalResult: ((result: McpToolResult) => void) | undefined;
   private readonly onAudit: ((event: SupervisorAuditEvent) => void) | undefined;
+  private readonly toolObserver: ToolObserver | undefined;
   private operations: Promise<void> = Promise.resolve();
   private active: InvocationHandle | undefined;
   private activeControl: BridgeControlServer | undefined;
@@ -113,6 +117,7 @@ export class LoopForgeSupervisor {
     this.resumeSessionId = options.resumeSessionId;
     this.onTerminalResult = options.onTerminalResult;
     this.onAudit = options.onAudit;
+    if (this.onAudit) this.toolObserver = new ToolObserver(event => this.audit(event));
   }
 
   get activeInvocationId(): string | undefined {
@@ -153,45 +158,52 @@ export class LoopForgeSupervisor {
       if (!current || current.invocationId !== invocationId) throw new Error("Agent invocation is inactive or stale");
       const release = this.host.beginToolCall?.(current, name, admission);
       try {
-        if (this.handoff) {
-          await this.handoff.verify(current);
-          // The input may have arrived during the ownership check. Let it
-          // advance the handle before dispatching a mutation to the core.
-          if (this.handoff.hasQueuedInput && name !== "loopforge_status" && name !== "loopforge_replay")
-            throw new Error("Pending input. Read current work and the live handle before retrying.");
-        }
-        if (name === "loopforge_restart_held" || name === "loopforge_defer_restart") {
-          const deferred = name === "loopforge_defer_restart";
-          if (!this.handoff || !isDeepStrictEqual(args.submissionHandle, this.handoff.held) ||
-              Object.keys(args).length !== (deferred ? 2 : 1)) throw new Error("Invalid or stale restart request");
-          if (!deferred) return await this.restart(current, "agent_restart_held");
-          if (!this.requests) throw new Error("Trusted request receipts unavailable");
-          const scope = args.operation === "reserve" ? await this.handoff.requestScope() : null;
-          this.requests.preference(args.operation, scope);
-          return { kind: "deliver", invocationId: current.invocationId, result: { content: [{ type: "text",
-            text: JSON.stringify({ ok: true, operation: args.operation, lifetime: "supervisor session" }) }] } };
-        }
-        const decision = await this.bridge.callAgentTool(name, args);
-        if (name === "loopforge_operator_assist" && this.handoff && this.requests) {
-          let revised: McpToolResult | undefined;
-          try { revised = await this.handoff.assistanceResult(args, decision); }
-          catch (error) {
-            // The answer may already be durable. Never deliver the old
-            // authorization or automatically replay a failed revision.
-            this.requests = undefined;
-            await this.retire(current, "adapter_error");
-            throw error;
-          }
-          if (revised) {
-            this.refresh(current, this.handoff.held);
-            return { kind: "deliver", invocationId: current.invocationId, result: revised };
-          }
-        }
-        const result = await this.applyAgentDecision(current, decision);
-        if (name === "loopforge_next") this.auditNextResult(current, args, decision, result);
-        return result;
+        const run = () => this.dispatchAgentTool(current, name, args);
+        return this.toolObserver
+          ? await this.toolObserver.observe("agent", this.sessionHash(current.sessionId), name, args, run, value => value.result)
+          : await run();
       } finally { release?.(); }
     });
+  }
+
+  private async dispatchAgentTool(current: InvocationHandle, name: string, args: Record<string, unknown>): Promise<AgentToolResult> {
+    if (this.handoff) {
+      await this.handoff.verify(current);
+      // The input may have arrived during the ownership check. Let it
+      // advance the handle before dispatching a mutation to the core.
+      if (this.handoff.hasQueuedInput && name !== "loopforge_status" && name !== "loopforge_replay")
+        throw new Error("Pending input. Read current work and the live handle before retrying.");
+    }
+    if (name === "loopforge_restart_held" || name === "loopforge_defer_restart") {
+      const deferred = name === "loopforge_defer_restart";
+      if (!this.handoff || !isDeepStrictEqual(args.submissionHandle, this.handoff.held) ||
+          Object.keys(args).length !== (deferred ? 2 : 1)) throw new Error("Invalid or stale restart request");
+      if (!deferred) return await this.restart(current, "agent_restart_held");
+      if (!this.requests) throw new Error("Trusted request receipts unavailable");
+      const scope = args.operation === "reserve" ? await this.handoff.requestScope() : null;
+      this.requests.preference(args.operation, scope);
+      return { kind: "deliver", invocationId: current.invocationId, result: { content: [{ type: "text",
+        text: JSON.stringify({ ok: true, operation: args.operation, lifetime: "supervisor session" }) }] } };
+    }
+    const decision = await this.bridge.callAgentTool(name, args);
+    if (name === "loopforge_operator_assist" && this.handoff && this.requests) {
+      let revised: McpToolResult | undefined;
+      try { revised = await this.handoff.assistanceResult(args, decision); }
+      catch (error) {
+        // The answer may already be durable. Never deliver the old
+        // authorization or automatically replay a failed revision.
+        this.requests = undefined;
+        await this.retire(current, "adapter_error");
+        throw error;
+      }
+      if (revised) {
+        this.refresh(current, this.handoff.held);
+        return { kind: "deliver", invocationId: current.invocationId, result: revised };
+      }
+    }
+    const result = await this.applyAgentDecision(current, decision);
+    if (name === "loopforge_next") this.auditNextResult(current, args, decision, result);
+    return result;
   }
 
   /** Wait for an in-flight handoff before the CLI selects the next stream. */
@@ -222,11 +234,13 @@ export class LoopForgeSupervisor {
     });
   }
 
-  async pause(): Promise<McpToolResult | undefined> {
+  async pause(after?: { invocation: InvocationHandle; event: TurnEnd }): Promise<McpToolResult | undefined> {
     return this.runExclusive(async () => {
       const current = this.active;
       const sessionId = this.activeSessionId;
       if (!current || !sessionId) return undefined;
+      // The Stop may have been queued behind a handoff or a new native turn.
+      if (after && (current !== after.invocation || current.isCurrentTurnEnd?.(after.event) === false)) return undefined;
       this.requests = undefined;
       await this.retire(current, "user_interrupt");
       return this.loopforge.callTool("loopforge_pause", { sessionId });
@@ -290,12 +304,15 @@ export class LoopForgeSupervisor {
           if (!loopId) throw new Error("Missing LoopForge identity");
           if (tool === "loopforge_start") this.handoff = new Handoff(this.loopforge, loopId);
           if (this.trustedRequests) this.requests = new RequestBoundary();
-          invocation = await this.install(await this.handoff!.prepare(classification.metadata.submissionHandle,
+          const prepared = await this.handoff!.prepare(classification.metadata.submissionHandle,
             tool === "loopforge_start" ? "start" : invocationLost ? "lost" :
-              classification.metadata.contextReason === "recovery_redo" ? "redo" : fresh ? "successor" : "resume"),
-            undefined, this.resumeSessionId);
-        } else invocation = await this.startHost(classification.prompt, classification.metadata, this.resumeSessionId);
-        this.auditPrompt(tool, classification.metadata, classification.prompt, invocationLost);
+              classification.metadata.contextReason === "recovery_redo" ? "redo" : fresh ? "successor" : "resume");
+          invocation = await this.install(prepared, undefined, this.resumeSessionId);
+          this.auditPrompt(tool, prepared.metadata, prepared.prompt, invocationLost);
+        } else {
+          invocation = await this.startHost(classification.prompt, classification.metadata, this.resumeSessionId);
+          this.auditPrompt(tool, classification.metadata, classification.prompt, invocationLost);
+        }
         return invocation;
       } catch (error) {
         return this.failDelivery(classification.metadata, error);
@@ -364,6 +381,17 @@ export class LoopForgeSupervisor {
     });
   }
 
+  private compactClient(invocation: InvocationHandle): LoopForgeMcpClient {
+    const observer = this.toolObserver;
+    if (!observer) return this.loopforge;
+    const hash = this.sessionHash(invocation.sessionId);
+    return {
+      listTools: () => this.loopforge.listTools(),
+      callTool: (name, args) => observer.observe("compact", hash, name, args,
+        () => this.loopforge.callTool(name, args), result => result),
+    };
+  }
+
   private refresh(invocation: InvocationHandle, version: unknown): void {
     const owner = this.handoff!;
     owner.track(version);
@@ -372,7 +400,7 @@ export class LoopForgeSupervisor {
       if (invocation !== this.active || this.handoff !== owner || owner.held !== expected)
         throw new Error("Compact from an inactive invocation");
       await owner.verify(invocation);
-      const prompt = await restoreCurrent(this.loopforge, owner.loopId, expected);
+      const prompt = await restoreCurrent(this.compactClient(invocation), owner.loopId, expected);
       await owner.verify(invocation);
       return prompt;
     }));
@@ -384,6 +412,14 @@ export class LoopForgeSupervisor {
     try {
       const prepared = await owner.prepare(owner.held, cause);
       const next = await this.install(prepared, current);
+      this.audit({
+        type: "handoff_result", tool: cause === "agent_restart_held" ? "loopforge_restart_held" :
+          cause === "next_request" ? "trusted_input" : "loopforge_next",
+        cause, route: "confirmed", invocationLost: false, claudeResumeUsed: false,
+        previousSessionHash: this.sessionHash(current.sessionId), currentSessionHash: this.sessionHash(next.sessionId),
+        sessionChanged: current.sessionId !== next.sessionId, promptUtf8Bytes: Buffer.byteLength(prepared.prompt),
+        promptSha256: createHash("sha256").update(prepared.prompt).digest("hex"),
+      });
       return { kind: "handoff", previousInvocationId: current.invocationId,
         replacementInvocationId: next.invocationId, result };
     } catch (error) {
@@ -496,7 +532,7 @@ export class LoopForgeSupervisor {
           if (this.active !== current || !this.activeLoopId || this.activeSessionId !== handle.sessionId) {
             throw new Error("Dream belongs to an inactive invocation");
           }
-          return restoreCurrent(this.loopforge, this.activeLoopId, handle);
+          return restoreCurrent(this.compactClient(current), this.activeLoopId, handle);
         }));
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       }
@@ -591,8 +627,7 @@ export class LoopForgeSupervisor {
     const nextContext = evaluation && typeof evaluation === "object" && !Array.isArray(evaluation)
       ? (evaluation as Record<string, unknown>).next_context
       : undefined;
-    const submittedNextContext = typeof nextContext === "string"
-      ? nextContext.slice(0, 64) : nextContext === undefined ? null : "[non-string]";
+    const submittedNextContext = nextContext === undefined ? null : label(nextContext, ["same_invocation", "fresh_invocation"]);
     const nextSessionId = this.active?.sessionId;
     this.audit({
       type: "next_result",
@@ -602,7 +637,7 @@ export class LoopForgeSupervisor {
       next_context: submittedNextContext,
       ...(classification ? {
         contextMode: classification.metadata.contextMode,
-        contextReason: classification.metadata.contextReason,
+        contextReason: contextReason(classification.metadata.contextReason),
         ...(typeof classification.metadata.level === "string" ? { level: classification.metadata.level } : {}),
         promptSha256: createHash("sha256").update(classification.prompt, "utf8").digest("hex"),
         promptUtf8Bytes: Buffer.byteLength(classification.prompt, "utf8"),
@@ -624,9 +659,10 @@ export class LoopForgeSupervisor {
       tool,
       invocationLost,
       claudeResumeUsed: this.resumeSessionId !== undefined,
-      ...(typeof contextMode === "string" ? { contextMode } : {}),
-      ...(typeof metadata.contextReason === "string" ? { contextReason: metadata.contextReason } : {}),
-      ...(typeof metadata.level === "string" ? { level: metadata.level } : {}),
+      ...(typeof contextMode === "string" ? { contextMode: label(contextMode, ["same_invocation", "same_round_retry", "fresh_invocation"]) } : {}),
+      ...(typeof metadata.contextReason === "string" ? { contextReason: contextReason(metadata.contextReason) } : {}),
+      ...(typeof metadata.level === "string" ? { level: label(metadata.level, ["l0", "l1", "l2"]) } : {}),
+      ...(this.active ? { currentSessionHash: this.sessionHash(this.active.sessionId) } : {}),
       ...(invocationLostExpected === undefined ? {} : {
         invocationLostExpected,
         invocationLostCorrect: invocationLost === invocationLostExpected,

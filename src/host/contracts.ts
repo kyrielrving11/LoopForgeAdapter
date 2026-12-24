@@ -43,12 +43,24 @@ export type InvocationStopReason =
   | "user_interrupt"
   | "adapter_error";
 
+export type TurnEnd = {
+  type: "turn_ended";
+  reason: "response_completed" | "api_error";
+  /** Host work lacked a stable identity. Do not infer a clean drain. */
+  unconfirmed?: true;
+};
+
 export type HostEvent =
   | { type: "started"; pid: number; sessionId: string; resumed?: boolean }
   | { type: "output"; data: string }
   | { type: "diagnostic"; message: string }
   /** Native turn ended; this is neither a LoopForge submission nor completion. */
-  | { type: "turn_ended"; reason: "response_completed" | "api_error" }
+  | TurnEnd
+  | { type: "turn_waiting"; reason: TurnEnd["reason"] }
+  | { type: "compaction"; trigger: "auto" | "manual" | "unknown" }
+  /** Prepared means a hook response was constructed, not consumed by the model. */
+  | { type: "compact"; sequence: number; phase: "observed" | "blocked" }
+  | { type: "compact"; sequence: number; phase: "prepared"; contextUtf8Bytes: number }
   | { type: "stopping"; reason: InvocationStopReason }
   | { type: "exited"; exitCode: number; signal?: number }
   | { type: "failed"; message: string };
@@ -57,6 +69,8 @@ export interface InvocationHandle extends AsyncIterable<HostEvent> {
   readonly invocationId: string;
   readonly sessionId: string;
   readonly pid: number;
+  /** Recheck an asynchronously consumed Stop against any newer host work. */
+  isCurrentTurnEnd?(event: TurnEnd): boolean;
   write(data: string): void;
 }
 

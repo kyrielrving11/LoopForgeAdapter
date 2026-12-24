@@ -140,7 +140,14 @@ L2 标记。如果新旧句柄属于同一个 LoopForge 会话和轮次，且没
 
 ## 4. 暂停和恢复
 
-无人值守时，可在 `start` 或 `resume` 后加 `--timeout-seconds 1800`。
+无人值守时，可在 `start` 或 `resume` 后加 `--unattended`。即使外层有终端，
+适配器也不再转发标准输入。Claude 主会话结束回答而工作轮仍开放时，如果还有
+已登记的工具、子代理或后台任务，适配器会等待它们的结束事件。新输入、新的
+主代理操作或会话交接会使旧停止信号失效。确认当前轮仍未交接后，适配器
+请求暂停并返回 `1`，不会补发继续提示或代替模型交轮。无终端时默认也采用
+这项暂停规则。宿主遗漏结束事件时，单靠等待可能无法退出。
+
+需要独立时限时，可另加 `--timeout-seconds 1800`。
 默认不限时。计时从本次命令第一次确认提示送达后开始，跨轮、跨会话累计，
 到期后请求暂停，等待正在处理的提交或交接结束。成功暂停返回退出码
 `124`，暂停失败返回 `1`。启动耗时和退出清理不计入这个预算。
@@ -186,6 +193,21 @@ node $Adapter resume --workspace $Project --loopforge-cli $Core --loop-id $LoopI
 session 是否变化、`--resume` 是否实际成功以及 `invocationLost` 是否符合恢复方式。
 日志不保存 prompt 正文或评估内容；session ID 在日志中使用 SHA-256，终端会显示
 session ID 以供后续恢复。
+
+请选用工作区以外、仅操作者可写的日志路径。每次 CLI 启动生成一个 `run`，
+`seq` 和 `elapsedMs` 表示操作者观察到的次序与相对时间。启动阶段可能缓冲事件。
+日志写入失败时显示一次警告并停记，不影响已启动的工作。缺失观测不能按零次计算。
+
+| 记录 | 含义 |
+|---|---|
+| `compaction` | 原生 PostCompact 报告完成压缩，触发方式为 auto、manual 或 unknown。auto 也可能包含空闲压缩 |
+| `compact` | SessionStart 恢复请求的 observed、prepared 或 blocked。同一会话以 sequence 配对。prepared 只说明已经构造恢复内容 |
+| `adapter_audit` 的 tool_call 和 tool_result | 按 call 配对。origin 为 agent 时来自模型工具入口，为 compact 时来自适配器恢复读取。只记录工具类型、枚举选择、是否分页、耗时和文本字节数等，不保存查询值、摘要、回包或记忆正文 |
+| `handoff_result` 与 `next_result` | 前者记录受控交接及实际开场摘要，后者记录 next 的选择和分派。两者可对应同一次交接。同轮重开也能产生 handoff_result |
+| `turn_waiting`、`turn_ended` 与 `pause_result` | 分别表示等待在途操作、可处理的回答结束和暂停结果。unconfirmed 表示工作身份不足以确认结束。退出码或暂停记录不能替代独立验收 |
+
+不要将压缩通知和恢复请求相加。没有原生触发记录时，不能仅凭恢复请求推断自动压缩。
+工具返回也不能证明模型理解或采用了结果。
 
 ## 5. 接入其他 MCP 服务
 

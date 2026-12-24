@@ -15,6 +15,7 @@ for (const status of cases.filter(value => value !== "SIGTERM" || process.platfo
   const workspace = path.join(root, "workspace"); const config = path.join(root, "config");
   mkdirSync(workspace); mkdirSync(config);
   const log = path.join(root, "calls.jsonl");
+  const lifecycle = path.join(root, "events.jsonl");
   const apiError = status !== 200;
   writeFileSync(path.join(config, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true,
     projects: { [workspace.replaceAll("\\", "/")]: { hasTrustDialogAccepted: true } } }));
@@ -32,9 +33,11 @@ for (const status of cases.filter(value => value !== "SIGTERM" || process.platfo
   });
   const child = spawn(process.execPath, [fileURLToPath(new URL("../../src/cli.js", import.meta.url)), "start", "--workspace", workspace, "--task", "transport-only test",
     ...(status === "timeout" ? ["--timeout-seconds", "1"] : []),
+    ...(status === 200 ? ["--unattended"] : []),
     "--loopforge-command", process.execPath, "--loopforge-arg", fileURLToPath(new URL("../fixtures/unfinished-loopforge.js", import.meta.url))],
     { cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env,
       CLAUDE_CONFIG_DIR: config, ANTHROPIC_BASE_URL: apiError ? `http://127.0.0.1:${address.port}` : relay.url,
+      LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG: lifecycle,
       ANTHROPIC_AUTH_TOKEN: "local-probe", ANTHROPIC_API_KEY: "", ANTHROPIC_MODEL: "deepseek-flash[1m]",
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: "1024", MAX_THINKING_TOKENS: "0", ENABLE_TOOL_SEARCH: "false",
       // Bound only the local test. Production preserves the user's native retry policy.
@@ -59,6 +62,10 @@ for (const status of cases.filter(value => value !== "SIGTERM" || process.platfo
     const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     assert.deepEqual(calls.map((call) => call.name), ["loopforge_start", "loopforge_pause"]);
     assert.deepEqual(calls.at(-1).args, { sessionId: "test-session" });
+    const events = readFileSync(lifecycle, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(events.filter(e => e.type === "pause_result").map(e => [e.reason, e.outcome]),
+      [[status === "SIGTERM" ? "terminate" : status === "timeout" ? "timeout" : "unfinished_turn", "paused"]]);
+    assert.ok(!JSON.stringify(events).includes("transport-only test"));
     if (!apiError) assert.equal(requests, 1);
   } finally {
     clearTimeout(timer);

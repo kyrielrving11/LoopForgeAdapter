@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeClaudeHookInput } from "../src/hosts/claude-hook-input.js";
 
+test("PostCompact only forwards a validated trigger and ownership, never the summary", () => {
+  for (const trigger of ["auto", "manual", "private"]) {
+    const raw = { hook_event_name: "PostCompact", cwd: "/app", session_id: "session", trigger,
+      compact_summary: "private", reason: "private", custom_instructions: "private" };
+    assert.deepEqual(normalizeClaudeHookInput(raw), { hook_event_name: "PostCompact",
+      cwd: "/app", session_id: "session", compactTrigger: trigger === "private" ? "unknown" : trigger });
+  }
+});
+
 test("background launch normalization forwards only task identity and lifecycle state", () => {
   const normalized = normalizeClaudeHookInput({
     hook_event_name: "PostToolUse",

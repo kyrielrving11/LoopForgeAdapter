@@ -29,9 +29,10 @@ const trace: TrustedRequest = {
   relation: { kind: "supplement", target: order.sourceKey },
 };
 
-function setup() {
+function setup(onAudit?: (event: Record<string, unknown>) => void) {
   const project = workspace(), loopId = randomUUID(), core = client(project), host = new ControlledHost();
-  const supervisor = new LoopForgeSupervisor({ host, loopforge: core, workspace: project, trustedRequests: true });
+  const supervisor = new LoopForgeSupervisor({ host, loopforge: core, workspace: project, trustedRequests: true,
+    ...(onAudit ? { onAudit } : {}) });
   const read = async (view: string, params = {}) => {
     const reply = await core.callTool("loopforge_status", { loopId, view, ...params });
     const page = JSON.parse(reply.content![0]!.text!);
@@ -54,6 +55,34 @@ function setup() {
   };
   return { project, loopId, host, core, supervisor, read, act, dream, close };
 }
+
+test("independent reads, compaction and held restarts remain distinguishable through a real core", options, async () => {
+  const events: Array<Record<string, unknown>> = [];
+  const { supervisor, host, loopId, act, dream, close } = setup(e => events.push(e));
+  try {
+    const first = await supervisor.start({ loopId, task: "Private research input" });
+    assert.ok(first);
+    await dream({ upsert: [{ id: "internal-note", text: "Private research input" }] });
+    await host.compact!();
+    await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory", section: "directory" });
+    await host.compact!();
+    await act("restart_held");
+    assert.equal(await supervisor.pause({ invocation: first, event: { type: "turn_ended", reason: "response_completed" } }), undefined);
+    assert.ok(supervisor.activeInvocation && supervisor.activeInvocation !== first);
+    const results = events.filter(e => e.type === "tool_result");
+    assert.deepEqual(results.filter(e => e.origin === "compact").map(e => e.view),
+      ["handle", "current", "handle", "handle", "current", "handle"]);
+    assert.deepEqual(results.filter(e => e.origin === "agent").map(e => e.tool),
+      ["loopforge_dream", "loopforge_status", "loopforge_restart_held"]);
+    assert.equal(results.find(e => e.view === "memory")?.section, "directory");
+    assert.deepEqual(events.filter(e => e.type === "handoff_result").map(e => e.cause), ["agent_restart_held"]);
+    assert.equal(events.filter(e => e.type === "next_result").length, 0);
+    assert.doesNotMatch(JSON.stringify(events), /Private research input|internal-note|transactionId/);
+    const paused = await supervisor.pause();
+    const receipt = JSON.parse(paused!.content![0]!.text!);
+    assert.deepEqual([receipt.ok, receipt.status], [true, "paused"]);
+  } finally { await close(); }
+});
 
 test("B6 two import paths: withdrawal during handoff, two compacts, correction, refusal, recovery and completion", options, async () => {
   const { project, loopId, host, core, supervisor, read, act, dream, close } = setup();

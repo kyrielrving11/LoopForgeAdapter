@@ -149,12 +149,19 @@ for configuration and context-cost limits.
 
 ## Limits and validation
 
-The current invocation's main-Agent `Stop` and `StopFailure` hooks emit a
-content-free `turn_ended` event. Child or stale-session hooks cannot end the
-current turn, and this signal never clears execution ownership or declares a
-LoopForge result. The CLI keeps interactive input available; without a TTY,
-it requests a pause and exits nonzero. API retries stay under native Claude
-control. These events cannot detect a still-running request or hung process.
+Main-agent Stop and StopFailure may first emit `turn_waiting` while tracked
+work drains. A new main-agent action or prompt supersedes that stop. Consume
+`turn_ended` with `supervisor.pause({ invocation, event })` for an unattended
+run so queued stops are checked again inside the supervisor queue. An obsolete
+stop is ignored. An explicit interrupt or deadline can still pause immediately
+after in-flight supervisor operations. Child and stale-session stops never
+declare completion. Missing notifications can leave the host waiting.
+
+Set `observeCompaction` on ClaudeCodeDriver to register the optional
+[PostCompact hook](https://code.claude.com/docs/en/hooks#postcompact). The CLI
+enables it only with lifecycle logging. The hook forwards the trigger and
+ownership fields only. Recovery still follows the authenticated SessionStart
+path whether observation is enabled or disabled.
 
 Clean context means a new model conversation. Static host instructions such
 as `CLAUDE.md`, installed skills and workspace files may still be available.

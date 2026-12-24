@@ -4,6 +4,7 @@ import { claudeSubmittedPromptHash } from "./claude-lifecycle.js";
 export interface ClaudeRawHookInput extends ClaudeHookInput {
   transcript_path?: unknown;
   prompt?: unknown;
+  trigger?: unknown;
   tool_input?: Record<string, unknown>;
   tool_response?: Record<string, unknown>;
   task_id?: unknown;
@@ -27,6 +28,11 @@ function taskState(value: unknown): string | undefined {
 
 /** Forward lifecycle identity and state only; never forward tool inputs or outputs. */
 export function normalizeClaudeHookInput(raw: ClaudeRawHookInput): ClaudeHookInput {
+  if (raw.hook_event_name === "PostCompact") return {
+    hook_event_name: "PostCompact", session_id: raw.session_id, cwd: raw.cwd,
+    ...(raw.agent_id === undefined ? {} : { agent_id: raw.agent_id }),
+    compactTrigger: raw.trigger === "auto" || raw.trigger === "manual" ? raw.trigger : "unknown",
+  };
   const response = raw.tool_response;
   const isTaskControl = raw.tool_name === "TaskOutput" || raw.tool_name === "TaskStop";
   const taskId = stringValue(

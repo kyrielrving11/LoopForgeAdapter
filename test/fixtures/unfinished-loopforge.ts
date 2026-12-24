@@ -4,6 +4,7 @@ import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const peer = controlPeer("test-session", "test-loop");
+if (process.env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG) throw new Error("Unexpected observer location in the core environment");
 createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async (line) => {
   const request = JSON.parse(line);
   if (request.id === undefined) return;
@@ -15,7 +16,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
     const name = request.params.name;
     appendFileSync(process.env.UNFINISHED_FIXTURE_LOG!, JSON.stringify({ name, args: request.params.arguments }) + "\n");
     if (name === "loopforge_start") result = peer.prompt("A test transport request. Wait for the supplied response.", "test-handle");
-    else if (name === "loopforge_pause") result = { content: [{ type: "text", text: '{"ok":true,"stopReason":"paused"}' }] };
+    else if (name === "loopforge_pause") result = { content: [{ type: "text", text: '{"ok":true,"sessionId":"test-session","round":1,"status":"paused"}' }] };
     else result = { isError: true, content: [{ type: "text", text: "Unexpected lifecycle mutation" }] };
   }
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");

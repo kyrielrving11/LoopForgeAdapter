@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 
-import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { LifecycleLog } from "./lifecycle-log.js";
+import { singleObject } from "./mcp/bridge.js";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioMcpClient } from "./mcp/stdio-client.js";
 import { ClaudeCodeDriver } from "./hosts/claude.js";
 import { LoopForgeSupervisor } from "./supervisor.js";
-import type { HostEvent, InvocationHandle } from "./host/contracts.js";
+import type { InvocationHandle, TurnEnd } from "./host/contracts.js";
 
 const HELP = `LoopForge Adapter
 
@@ -21,6 +22,7 @@ Options:
   --mcp-config FILE               Existing Claude MCP config to extend
   --capability-file FILE          Preload explicit UTF-8 capability documentation (repeatable)
   --claude-runtime MODE           restart (default) or reuse with native session hooks
+  --unattended                    Ignore stdin and pause unfinished work on idle Stop
   --timeout-seconds N             Pause after N seconds from first delivery (default: disabled)
   --claude-session-id ID           resume this Claude session (resume command only)
   --loopforge-command COMMAND     LoopForge MCP command (default: loopforge)
@@ -49,6 +51,7 @@ export interface AdapterCliOptions {
   claudeRuntime: "restart" | "reuse";
   claudeSessionId?: string;
   timeoutSeconds?: number;
+  unattended: boolean;
   capabilityFiles: string[];
   input: Record<string, unknown>;
 }
@@ -91,6 +94,7 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   let mcpConfigPath: string | undefined;
   let claudeRuntime: "restart" | "reuse" = "restart";
   let claudeSessionId: string | undefined;
+  let unattended = false;
   let timeoutSeconds: number | undefined;
   const capabilityFiles: string[] = [];
   let inputJson: string | undefined;
@@ -113,6 +117,8 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
       }
       timeoutSeconds = Number(seconds);
       index = nextIndex;
+    } else if (flag === "--unattended") {
+      unattended = true;
     } else if (flag === "--mcp-config") {
       [mcpConfigPath, index] = value(args, index, flag);
     } else if (flag === "--capability-file") {
@@ -204,6 +210,7 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
     loopforgeCommand,
     loopforgeArgs,
     claudeRuntime,
+    unattended,
     ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
     ...(claudeSessionId === undefined ? {} : { claudeSessionId }),
     capabilityFiles,
@@ -267,47 +274,14 @@ async function drive(
   supervisor: LoopForgeSupervisor,
   initial: InvocationHandle,
   onInterrupt: () => void,
+  unattended: boolean,
+  log: LifecycleLog | undefined,
+  onUnfinished: (invocation: InvocationHandle, event: TurnEnd) => Promise<number | undefined>,
 ): Promise<number | undefined> {
   let invocation: InvocationHandle | undefined = initial;
-  let exitCode: number | undefined;
-  const experimentLog = process.env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG;
-  const driveStartedAt = performance.now();
-  let previousSessionHash: string | undefined;
-  const observe = (event: HostEvent, pid: number): void => {
-    if (event.type === "started") {
-      const sessionHash = createHash("sha256").update(event.sessionId).digest("hex");
-      process.stderr.write(`[LoopForge Adapter] Claude session ${event.resumed ? "resumed" : "started"}: ${event.sessionId}\n`);
-      if (!experimentLog) { previousSessionHash = sessionHash; return; }
-      const record: Record<string, unknown> = {
-        elapsedMs: Math.round(performance.now() - driveStartedAt), type: event.type,
-        pid: event.pid, sessionHash, resumed: event.resumed === true,
-        claudeResumeUsed: event.resumed === true,
-        ...(previousSessionHash === undefined ? {} : {
-          previousSessionHash, sessionChanged: previousSessionHash !== sessionHash,
-        }),
-      };
-      previousSessionHash = sessionHash;
-      appendFileSync(experimentLog, `${JSON.stringify(record)}\n`, "utf8");
-      return;
-    }
-    if (!experimentLog || event.type === "output") return;
-    const record: Record<string, unknown> = { elapsedMs: Math.round(performance.now() - driveStartedAt), type: event.type };
-    if (event.type === "exited") {
-      record.pid = pid;
-      record.exitCode = event.exitCode;
-    } else if (event.type === "stopping" || event.type === "turn_ended") {
-      record.pid = pid;
-      record.reason = event.reason;
-    } else if (event.type === "diagnostic") {
-      record.category = event.message.includes("Reused Claude process") ? "session_reused"
-        : event.message.includes("restarting the host") ? "host_restart_fallback" : "other";
-    } else if (event.type === "failed") {
-      record.pid = pid;
-    }
-    appendFileSync(experimentLog, `${JSON.stringify(record)}\n`, "utf8");
-  };
-  const wasRaw = Boolean(process.stdin.isTTY && process.stdin.isRaw);
-  if (process.stdin.isTTY) process.stdin.setRawMode(true);
+  const interactive = !unattended && process.stdin.isTTY;
+  const wasRaw = Boolean(interactive && process.stdin.isRaw);
+  if (interactive) process.stdin.setRawMode(true);
   const forwardInput = (chunk: Buffer | string) => {
     const input = chunk.toString();
     if (input.includes("\u0003")) {
@@ -316,36 +290,40 @@ async function drive(
     }
     try { supervisor.activeInvocation?.write(input); } catch { /* invocation is handing off */ }
   };
-  process.stdin.on("data", forwardInput);
-  process.stdin.resume();
+  if (!unattended) {
+    process.stdin.on("data", forwardInput);
+    process.stdin.resume();
+  }
   try {
-    invocations: while (invocation) {
+    while (invocation) {
       for await (const event of invocation) {
-        observe(event, invocation.pid);
+        log?.host(event, invocation);
+        if (event.type === "started") {
+          process.stderr.write(`[LoopForge Adapter] Claude session ${event.resumed ? "resumed" : "started"}: ${event.sessionId}\n`);
+        }
         if (event.type === "output") process.stdout.write(event.data);
         if (event.type === "diagnostic") process.stderr.write(`[LoopForge Adapter] ${event.message}\n`);
-        if (event.type === "exited") exitCode = event.exitCode;
         if (event.type === "turn_ended") {
           if (supervisor.activeInvocationId !== invocation.invocationId) continue;
+          if (invocation.isCurrentTurnEnd?.(event) === false) continue;
           process.stderr.write(`[LoopForge Adapter] Claude turn ended (${event.reason}); the LoopForge round is still open.\n`);
-          // Interactive users can decide how to continue. With no terminal,
-          // return control and pause through LoopForge rather than wait forever
-          // or invent a continuation/submission on the Agent's behalf.
-          if (!process.stdin.isTTY) { exitCode = 1; break invocations; }
+          if (!interactive) {
+            const code = await onUnfinished(invocation, event);
+            if (code !== undefined) return code;
+          }
         }
-        if (event.type === "failed") { exitCode = 1; break invocations; }
+        if (event.type === "failed") return 1;
       }
       invocation = await supervisor.nextInvocation(invocation.invocationId);
     }
   } finally {
-    process.stdin.off("data", forwardInput);
-    process.stdin.pause();
-    if (process.stdin.isTTY) process.stdin.setRawMode(wasRaw);
-    // This adapter process owns the interactive stdin for one invocation.
-    // Release the TTY after the host stream ends so a completed run can exit.
-    process.stdin.destroy();
+    if (!unattended) {
+      process.stdin.off("data", forwardInput);
+      process.stdin.pause();
+      if (interactive) process.stdin.setRawMode(wasRaw);
+      process.stdin.destroy();
+    }
   }
-  return exitCode;
 }
 
 function printResult(result: { content?: Array<{ text?: string }> }): void {
@@ -360,43 +338,49 @@ export async function run(argv = process.argv.slice(2)): Promise<number> {
     process.stdout.write(HELP);
     return 0;
   }
+  const logFile = process.env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG;
+  const log = logFile ? new LifecycleLog(logFile) : undefined;
+  let terminal = false;
   const loopforge = loopforgeClient(parsed);
   const supervisor = new LoopForgeSupervisor({
-    host: new ClaudeCodeDriver({ reuseProcess: parsed.claudeRuntime === "reuse", capabilityFiles: parsed.capabilityFiles }),
+    host: new ClaudeCodeDriver({ reuseProcess: parsed.claudeRuntime === "reuse",
+      capabilityFiles: parsed.capabilityFiles, observeCompaction: Boolean(log) }),
     loopforge,
     workspace: parsed.workspace,
     ...(parsed.claudeSessionId === undefined ? {} : { resumeSessionId: parsed.claudeSessionId }),
     ...(parsed.mcpConfigPath === undefined ? {} : { mcpConfigPath: parsed.mcpConfigPath }),
-    onTerminalResult: printResult,
-    ...(process.env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG ? {
-      onAudit: (event) => appendFileSync(process.env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG!, `${JSON.stringify({
-        ...event, action: event.type, type: "adapter_audit", at: new Date().toISOString(),
-      })}\n`, "utf8"),
-    } : {}),
+    onTerminalResult: result => { terminal = true; printResult(result); },
+    ...(log ? { onAudit: event => log.audit(event) } : {}),
   });
   let interrupt: Promise<number> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const pause = async (exitCode: number): Promise<number> => {
+  const pause = async (exitCode: number, reason: Parameters<LifecycleLog["stop"]>[0],
+      after?: { invocation: InvocationHandle; event: TurnEnd }): Promise<number | undefined> => {
     const loopId = supervisor.activeLoopIdValue;
     try {
-      const result = await supervisor.pause();
-      // An in-flight terminal submission can win the supervisor queue.
-      if (!result) return supervisor.activeInvocation ? 1 : 0;
-      if (result.isError) {
-        process.stderr.write("LoopForge pause failed.\n");
-        printResult(result);
-        return 1;
+      const result = await supervisor.pause(after);
+      if (!result) {
+        log?.stop(reason, "superseded");
+        return undefined;
       }
-      process.stdout.write(`LoopForge paused${loopId ? ` (${loopId})` : ""}.\n`);
+      const receipt = singleObject(result);
+      const paused = receipt?.ok === true && receipt.status === "paused";
+      log?.stop(reason, paused ? "paused" : "unconfirmed");
+      if (paused) process.stdout.write(`LoopForge paused${loopId ? ` (${loopId})` : ""}.\n`);
+      else process.stderr.write("LoopForge pause unconfirmed.\n");
       printResult(result);
-      return exitCode;
+      return paused ? exitCode : 1;
     } catch (error) {
+      log?.stop(reason, "unconfirmed");
       process.stderr.write(`LoopForge pause failed: ${error instanceof Error ? error.message : String(error)}\n`);
       return 1;
     }
   };
-  const onInterrupt = () => { interrupt ??= pause(0); };
-  const onTerminate = () => { interrupt ??= pause(143); };
+  const interruptRun = (code: number, reason: "interrupt" | "terminate" | "timeout") => {
+    interrupt ??= pause(code, reason).then(result => result ?? (terminal ? 0 : 1));
+  };
+  const onInterrupt = () => interruptRun(0, "interrupt");
+  const onTerminate = () => interruptRun(143, "terminate");
   process.once("SIGINT", onInterrupt);
   if (process.platform === "linux") process.once("SIGTERM", onTerminate);
   try {
@@ -414,13 +398,15 @@ export async function run(argv = process.argv.slice(2)): Promise<number> {
       timer = setTimeout(() => {
         if (interrupt) return;
         process.stderr.write(`[LoopForge Adapter] Run timeout after ${parsed.timeoutSeconds}s. Requesting pause.\n`);
-        interrupt = pause(124);
+        interruptRun(124, "timeout");
       }, parsed.timeoutSeconds * 1000);
     }
-    const exitCode = await drive(supervisor, invocation, onInterrupt);
+    const exitCode = await drive(supervisor, invocation, onInterrupt, parsed.unattended, log,
+      (owner, event) => pause(1, "unfinished_turn", { invocation: owner, event }));
     clearTimeout(timer);
-    if (!interrupt && supervisor.activeInvocation) interrupt = pause(exitCode ? 1 : 0);
-    return interrupt ? await interrupt : 0;
+    if (interrupt) return await interrupt;
+    if (supervisor.activeInvocation) await pause(1, "host_exit");
+    return terminal ? 0 : exitCode ?? 1;
   } finally {
     clearTimeout(timer);
     process.removeListener("SIGINT", onInterrupt);

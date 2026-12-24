@@ -19,7 +19,10 @@ test("launch isolation excludes injected hooks and preserves host execution sett
   writeFileSync(path.join(config, "settings.json"), JSON.stringify(source));
   writeFileSync(path.join(directory, ".claude/settings.json"), JSON.stringify({ permissions: { deny: ["Edit(/other/**)"] } }));
   try {
-    const { settings, env, pluginIds } = claudeIsolation(directory, { CLAUDE_CONFIG_DIR: config });
+    const { settings, env, pluginIds } = claudeIsolation(directory, {
+      CLAUDE_CONFIG_DIR: config, LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG: "operator-only",
+    });
+    assert.equal(env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG, undefined);
     assert.ok(!JSON.stringify(settings).includes("UNWANTED"));
     assert.equal(settings.enabledPlugins, undefined);
     assert.deepEqual(pluginIds, ["memory@plugin"]);

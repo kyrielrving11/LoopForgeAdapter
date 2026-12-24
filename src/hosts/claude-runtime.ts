@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HeldPrompt, HostEvent, InvocationHandle, InvocationInput, InvocationStopReason } from "../host/contracts.js";
+import type { HeldPrompt, HostEvent, InvocationHandle, InvocationInput, InvocationStopReason, TurnEnd } from "../host/contracts.js";
 import type { PtyFactory, PtyProcess, StopProcessTree } from "./claude.js";
 import { ClaudeLifecycleServer, claudePromptHash, type ClaudeHookInput } from "./claude-lifecycle.js";
 import { claudeIsolation, exposeClaudeSkills } from "./claude-isolation.js";
@@ -18,12 +18,40 @@ class ClaudeInvocation implements InvocationHandle {
   private wake: (() => void) | undefined;
   private closed = false;
   private suspended = false;
+  private ended: TurnEnd | undefined;
+  private pendingStop: TurnEnd["reason"] | undefined;
+  private compactSequence = 0;
   constructor(readonly sessionId: string, readonly pid: number, private readonly input: (data: string) => void) {}
   write(data: string): void {
     if (this.closed || this.suspended) throw new Error("Claude invocation has ended or is changing");
     this.input(data);
   }
   suspend(): void { this.suspended = true; }
+  isCurrentTurnEnd(event: TurnEnd): boolean { return this.ended === event && !this.suspended; }
+  resumeWork(): void {
+    this.ended = undefined;
+    this.pendingStop = undefined;
+  }
+  observeStop(state: ClaudeExecutionBoundary["turnState"], reason?: TurnEnd["reason"]): void {
+    // A child may be announced after Stop but before the CLI consumes it.
+    if (!reason && state === "pending" && this.ended) reason = this.ended.reason;
+    if (reason) {
+      const alreadyWaiting = this.pendingStop === reason;
+      this.ended = undefined;
+      this.pendingStop = reason;
+      if (state === "pending" && !alreadyWaiting) this.push({ type: "turn_waiting", reason });
+    }
+    if (!this.pendingStop || state === "pending") return;
+    this.ended = { type: "turn_ended", reason: this.pendingStop,
+      ...(state === "unconfirmed" ? { unconfirmed: true } : {}) };
+    this.pendingStop = undefined;
+    this.push(this.ended);
+  }
+  beginCompact(): number {
+    const sequence = ++this.compactSequence;
+    this.push({ type: "compact", sequence, phase: "observed" });
+    return sequence;
+  }
   push(event: HostEvent): void {
     if (this.closed) return;
     this.events.push(event);
@@ -71,6 +99,7 @@ interface ClaudeRuntimeOptions {
   ptyFactory: PtyFactory;
   stopProcessTree: StopProcessTree;
   timeoutMs: number;
+  observeCompaction: boolean;
   mcpConfigPath: string | undefined;
   bridgeServerName: string;
   capabilityFiles: readonly string[];
@@ -120,7 +149,12 @@ export class ClaudeRuntime {
 
   beginToolCall(name: string, admission?: string): () => void {
     if (this.expected || this.delivery || this.retiring || this.exited || !this.execution) throw new Error("Claude invocation is inactive or prompt delivery is unconfirmed");
-    return this.execution.begin(name, admission);
+    const execution = this.execution;
+    const release = execution.begin(name, admission);
+    return () => {
+      release();
+      if (this.execution === execution && !this.retiring) this.active?.observeStop(execution.turnState);
+    };
   }
 
   freezeIdle(handle: InvocationHandle): void {
@@ -171,6 +205,9 @@ export class ClaudeRuntime {
         SubagentStart: [{ hooks: [hook] }], SubagentStop: [{ hooks: [hook] }],
         Stop: [{ hooks: [hook] }], StopFailure: [{ hooks: [hook] }],
         TaskCompleted: [{ hooks: [hook] }],
+        ...(this.options.observeCompaction ? {
+          PostCompact: [{ hooks: [{ type: "command", command, timeout: 10 }] }],
+        } : {}),
       } }), { mode: 0o600 });
       const ready = this.expect(input.resumeSessionId ? "resume" : "startup", input.metadata);
       const delivered = this.expectPrompt(input);
@@ -337,6 +374,14 @@ export class ClaudeRuntime {
   private async hook(event: ClaudeHookInput): Promise<Record<string, unknown>> {
     const expected = this.expected;
     const correctWorkspace = path.resolve(event.cwd) === this.workspace;
+    if (event.hook_event_name === "PostCompact") {
+      if (this.options.observeCompaction && !expected && !this.delivery && !this.retiring && !this.exited &&
+          !event.agent_id && this.active && event.session_id === this.active.sessionId) {
+        const trigger = event.compactTrigger;
+        this.active.push({ type: "compaction", trigger: trigger === "auto" || trigger === "manual" ? trigger : "unknown" });
+      }
+      return {};
+    }
     if (event.hook_event_name === "SessionEnd") {
       if (expected?.source === "clear" && event.session_id === expected.previousSessionId && event.reason === "clear") expected.ended = true;
       else if (!expected && event.session_id === this.active?.sessionId) {
@@ -346,23 +391,29 @@ export class ClaudeRuntime {
       return {};
     }
     if (event.hook_event_name === "SessionStart") {
-      if (!expected && !this.delivery && correctWorkspace && event.source === "compact" && event.session_id === this.active?.sessionId) {
+      if (!expected && !this.delivery && !this.retiring && !this.exited && correctWorkspace && !event.agent_id &&
+          event.source === "compact" && this.active && event.session_id === this.active.sessionId) {
+        const invocation = this.active;
+        const sequence = invocation.beginCompact();
+        const block = (stopReason: string) => {
+          invocation.push({ type: "compact", sequence, phase: "blocked" });
+          return { continue: false, stopReason };
+        };
         const held = this.activePrompt;
-        if (!held) return { continue: false, stopReason: "LoopForge recovery is not ready" };
+        if (!held) return block("LoopForge recovery is not ready");
         let restored = held;
         if (typeof held === "function") {
-          const invocation = this.active;
-          const prompt = await held().catch(() => undefined);
+          let prompt: string | undefined;
+          try { prompt = await held(); } catch { /* No stale fallback. */ }
           if (!prompt?.trim() || this.active !== invocation || this.activePrompt !== held ||
               this.retiring || this.exited || this.expected || this.delivery) {
-            return { continue: false, stopReason: "Cannot confirm the current LoopForge prompt after compaction" };
+            return block("Cannot confirm the current LoopForge prompt after compaction");
           }
           restored = prompt;
         }
-        return { hookSpecificOutput: {
-          hookEventName: "SessionStart",
-          additionalContext: `LoopForge compact recovery. Resume from current work. Read loopforge_status(loopId, view=handle) before writing.\n\n${restored}`,
-        } };
+        const additionalContext = `LoopForge compact recovery. Resume from current work. Read loopforge_status(loopId, view=handle) before writing.\n\n${restored}`;
+        invocation.push({ type: "compact", sequence, phase: "prepared", contextUtf8Bytes: Buffer.byteLength(additionalContext) });
+        return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } };
       }
       const valid = correctWorkspace && expected && event.source === expected.source &&
         (expected.source === "startup" ||
@@ -415,11 +466,14 @@ export class ClaudeRuntime {
         hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "LoopForge prompt delivery is unconfirmed",
       } };
       if (!this.delivery && !event.agent_id && ["Stop", "StopFailure"].includes(event.hook_event_name)) {
-        this.active?.push({ type: "turn_ended", reason: event.hook_event_name === "Stop" ? "response_completed" : "api_error" });
+        this.active?.observeStop(this.execution!.turnState, event.hook_event_name === "Stop" ? "response_completed" : "api_error");
         return {};
       }
+      if (!event.agent_id && event.hook_event_name === "UserPromptSubmit") this.active?.resumeWork();
       if (event.hook_event_name === "PreToolUse") {
         const output = this.execution!.preTool(event);
+        if (!event.agent_id && !output.hookSpecificOutput) this.active?.resumeWork();
+        if (event.agent_id) this.active?.observeStop(this.execution!.turnState);
         if (output.adapterAdmission && event.tool_use_id && ["loopforge_next", "loopforge_restart_held"].some(
           name => event.tool_name === `mcp__${this.options.bridgeServerName}__${name}`)) {
           output.pendingToolIds = this.execution!.pendingToolIds(event.tool_use_id);
@@ -430,6 +484,7 @@ export class ClaudeRuntime {
         this.report(`Claude denied ${event.tool_name ?? "a pending tool"}. Check workspace permission rules if progress stalls.`);
       }
       this.execution!.observe(event);
+      this.active?.observeStop(this.execution!.turnState);
       return {};
     }
     if (event.hook_event_name === "PreToolUse") return { hookSpecificOutput: {

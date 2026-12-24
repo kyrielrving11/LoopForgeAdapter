@@ -12,6 +12,16 @@ function workspace(run: (directory: string) => void): void {
   finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
+test("unattended is an explicit launch mode independent of the task input", () => {
+  for (const args of [["start", "--task", "task"], ["resume", "--loop-id", "id"]]) {
+    const base = parseCli(args);
+    const pending = parseCli([...args, "--unattended"]);
+    assert.ok(base !== "help");
+    assert.equal(base.unattended, false);
+    assert.deepEqual(pending, { ...base, unattended: true });
+  }
+});
+
 test("run timeout stays local to the adapter and fits a Node timer", () => workspace((directory) => {
   for (const command of ["start", "resume"]) {
     const args = [command, "--workspace", directory, ...(command === "start" ? ["--task", "job"] : ["--loop-id", "id"])];

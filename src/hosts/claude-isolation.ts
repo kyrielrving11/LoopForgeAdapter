@@ -135,6 +135,7 @@ export function claudeIsolation(workspace: string, supplied: NodeJS.ProcessEnv |
     if (typeof value === "string") env[key] = value;
   }
   Object.assign(env, supplied);
+  delete env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG;
   delete settings.env;
   if (env.CLAUDE_CODE_SIMPLE === "1" || env.CLAUDE_CODE_SAFE_MODE === "1") {
     throw new Error("Claude bare/safe mode disables the adapter lifecycle hooks");

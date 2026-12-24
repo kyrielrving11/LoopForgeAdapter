@@ -159,16 +159,33 @@ test("native turn end is observable without declaring completion, clearing tools
     await event("Stop", "stale");
     await event("Stop", "native", { agent_id: "child" });
     await event("Stop");
-    await event("StopFailure");
     // Stop must not erase an in-flight tool merely because the model ended.
     await assert.rejects(driver.replaceInvocation(invocation, { prompt: "next", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace }), /not drained/);
+    await event("PostToolUse", "native", { tool_use_id: "still-running", tool_name: "Read" });
+    await event("PreToolUse", "native", { tool_use_id: "async", tool_name: "Bash" });
+    await event("PostToolUse", "native", { tool_use_id: "async", tool_name: "Bash", background: true, backgroundTaskId: "job" });
+    await event("Stop");
+    await event("TaskCompleted", "native", { backgroundTaskId: "other" });
+    await event("TaskCompleted", "native", { backgroundTaskId: "job" });
+    await event("TaskCompleted", "native", { backgroundTaskId: "job" });
+    await event("SubagentStart", "native", { agent_id: "child" });
+    await event("Stop");
+    // A new user turn invalidates the old Stop, even if the child finishes later.
+    await event("UserPromptSubmit");
+    await event("SubagentStop", "native", { agent_id: "child" });
+    await event("StopFailure");
+    await event("SubagentStart", "native", { agent_id: "late" });
+    await event("SubagentStop", "native", { agent_id: "late" });
     invocation.write("operator continuation");
     await driver.stopInvocation(invocation, "user_interrupt");
     const events = [];
     for await (const event of invocation) events.push(event);
-    assert.deepEqual(events.filter((event) => event.type === "turn_ended"), [
-      { type: "turn_ended", reason: "response_completed" }, { type: "turn_ended", reason: "api_error" },
-    ]);
+    assert.deepEqual(events.filter(e => e.type.startsWith("turn_")).map(e => e.type),
+      ["turn_waiting", "turn_ended", "turn_waiting", "turn_ended", "turn_waiting", "turn_ended", "turn_waiting", "turn_ended"]);
+    assert.deepEqual(events.filter(e => e.type === "turn_ended").map(e => e.reason),
+      ["response_completed", "response_completed", "api_error", "api_error"]);
+    const stops = events.filter(e => e.type === "turn_ended");
+    assert.equal(invocation.isCurrentTurnEnd!(stops.at(-2)!), false);
     assert.ok(!events.some((event) => event.type === "stopping" && event.reason === "terminal"));
   } finally { await driver.stopInvocation(invocation, "adapter_error").catch(() => undefined); rmSync(workspace, { recursive: true, force: true }); }
 });
@@ -258,8 +275,12 @@ test("compact SessionStart restores the current prompt and never replays pre-Dre
     callClaudeLifecycleHook(endpoint, { hook_event_name, session_id, cwd: workspace, ...rest });
   const pty = new HookPty(() => {});
   const driver = new ClaudeCodeDriver({
+    observeCompaction: true,
     executable: "claude.exe", platform: "win32", lifecycleTimeoutMs: 2000,
     ptyFactory: (_file, args, options) => {
+      const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8"));
+      assert.ok(settings.hooks.PostCompact);
+      assert.equal(settings.hooks.PreCompact, undefined);
       endpoint = { address: options.env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: options.env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
       setImmediate(() => { void (async () => {
         await event("SessionStart", "native", { source: "startup" });
@@ -272,6 +293,11 @@ test("compact SessionStart restores the current prompt and never replays pre-Dre
   try {
     const prompt = "held LoopForge prompt\nLoop Memory: durable note";
     invocation = await driver.startInvocation({ prompt, metadata: { contextMode: "same_invocation", contextReason: "agent_continuation", loopId: "private-loop-id", submissionHandle: "current-handle" }, workspace });
+    for (const compactTrigger of ["auto", "manual"] as const) {
+      await event("PostCompact", "stale", { compactTrigger });
+      await event("PostCompact", "native", { compactTrigger, agent_id: "child" });
+      await event("PostCompact", "native", { compactTrigger });
+    }
     const compact = await event("SessionStart", "native", { source: "compact" });
     const context = ((compact.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "";
     assert.ok(context.includes(prompt));
@@ -291,6 +317,23 @@ test("compact SessionStart restores the current prompt and never replays pre-Dre
     const failed = await event("SessionStart", "native", { source: "compact" });
     assert.equal(failed.continue, false);
     assert.equal(failed.hookSpecificOutput, undefined);
+    await event("SessionStart", "old", { source: "compact" });
+    await event("SessionEnd", "native", { reason: "exit" });
+    driver.updatePrompt(invocation, "retired context");
+    const stale = await event("SessionStart", "native", { source: "compact" });
+    assert.equal(stale.continue, false);
+    await driver.stopInvocation(invocation, "terminal");
+    const events: Array<Record<string, unknown>> = [];
+    const notified: string[] = [];
+    for await (const entry of invocation) {
+      if (entry.type === "compaction") notified.push(entry.trigger);
+      if (entry.type === "compact") events.push(entry);
+    }
+    assert.deepEqual(notified, ["auto", "manual"]);
+    assert.deepEqual(events.map(e => e.phase), ["observed", "prepared", "observed", "prepared",
+      "observed", "prepared", "observed", "blocked"]);
+    assert.ok(!JSON.stringify(events).includes("Dream"));
+    assert.equal(events[1]?.contextUtf8Bytes, Buffer.byteLength(context));
   } finally {
     if (invocation) await driver.stopInvocation(invocation, "terminal").catch(() => undefined);
     rmSync(workspace, { recursive: true, force: true });

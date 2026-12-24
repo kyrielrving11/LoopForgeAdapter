@@ -77,7 +77,15 @@ that the adapter has been published on npm.
 
 ## Start, pause and resume
 
-For unattended runs, add `--timeout-seconds 1800` to `start` or `resume`.
+Use `--unattended` with `start` or `resume` to ignore stdin even under a
+terminal. If the main agent stops with a round open, the adapter waits for
+tracked tools, subagents and background jobs to finish. New main-agent work,
+new input or a handoff invalidates the old Stop. An unfinished, current turn
+is paused with exit code 1. The same pause rule applies without a TTY. The
+adapter never submits or sends a continuation on the agent's behalf.
+Missing host completion events can leave a run waiting.
+
+For an independent time limit, add `--timeout-seconds 1800`.
 The optional budget begins at first confirmed prompt delivery and spans all
 rounds and Claude sessions for that command. At expiry the CLI requests a
 pause after any in-flight submission or handoff. A successful timeout pause
@@ -211,6 +219,23 @@ Set `LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG` to a JSONL path for lifecycle audit
 events. They include submitted `next_context`, returned prompt mode/level/hash/
 size, native session hash changes, actual `--resume` use and the `invocationLost`
 decision. Prompt and evaluation bodies are omitted.
+
+Keep the log outside the workspace in an operator-only location. Each CLI
+process assigns a run ID, sequence number and monotonic elapsed time at
+observation. Startup can buffer host events. An append failure disables logging
+with one warning. Treat gaps as missing observations.
+
+| Event or audit action | Interpretation |
+|---|---|
+| `compaction` | Native PostCompact with auto, manual or unknown trigger. Auto can include idle compaction. |
+| `compact` | SessionStart recovery observed, prepared or blocked. Pair by session hash and sequence. Prepared only means the hook response was built. |
+| `tool_call` and `tool_result` | Pair by call number. Origin agent identifies the agent entry point. Origin compact identifies recovery reads. Only enumerated selectors, flags, timings and response text byte counts are recorded. |
+| `handoff_result` and `next_result` | Confirmed controlled handoff and actual opening digest versus next routing. A single transition may produce both. Same-round restarts can produce a handoff without next. |
+| `turn_waiting`, `turn_ended`, `pause_result` | Outstanding work, actionable turn end and pause outcome. An unconfirmed work identity prevents a clean-drain inference. |
+
+Count recovery attempts separately from native compactions. Missing trigger
+events leave the cause unknown. A response does not establish that the model
+used the information or completed the task.
 
 ## Fixed capability references
 

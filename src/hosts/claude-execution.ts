@@ -115,6 +115,12 @@ export class ClaudeExecutionBoundary {
     return `Adapter blocked submission before delivery to LoopForge. ${reasons.join(". ")}.`;
   }
 
+  /** A Stop cannot drain a tool, a child agent or an asynchronous job. */
+  get turnState(): "pending" | "idle" | "unconfirmed" {
+    if (this.tools.size || this.agents.size || this.backgroundTasks.size || this.submitting) return "pending";
+    return this.uncontained ? "unconfirmed" : "idle";
+  }
+
   freezeIdle(): void {
     if (this.submitting || this.tools.size || !this.canReplace())
       throw new Error("Cannot switch on a new request while host actions are in flight");

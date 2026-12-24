@@ -8,6 +8,7 @@ export interface ClaudeHookInput {
   session_id: string;
   cwd: string;
   source?: string;
+  compactTrigger?: "auto" | "manual" | "unknown";
   reason?: string;
   tool_name?: string;
   tool_use_id?: string;

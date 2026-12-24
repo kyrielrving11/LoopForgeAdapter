@@ -55,6 +55,8 @@ interface ClaudeDriverOptions {
   readCliVersion?: (executable: string) => Promise<string>;
   /** Use native session hooks to confirm /clear before reusing a process. */
   reuseProcess?: boolean;
+  /** Opt-in, content-free PostCompact notification. */
+  observeCompaction?: boolean;
   /** Explicit static skill/tool documentation to supply to every fresh model conversation. */
   capabilityFiles?: readonly string[];
   lifecycleTimeoutMs?: number;
@@ -147,6 +149,7 @@ export class ClaudeCodeDriver implements HostDriver {
   private readonly readCliHelp: (executable: string) => Promise<string>;
   private readonly readCliVersion: (executable: string) => Promise<string>;
   private readonly reuseProcess: boolean;
+  private readonly observeCompaction: boolean;
   private readonly capabilityFiles: readonly string[];
   private readonly lifecycleTimeoutMs: number;
   private supportsResume: boolean | undefined;
@@ -163,6 +166,7 @@ export class ClaudeCodeDriver implements HostDriver {
     );
     this.bridgeServerName = options.bridgeServerName ?? "loopforge-adapter";
     this.reuseProcess = options.reuseProcess ?? false;
+    this.observeCompaction = options.observeCompaction === true;
     this.capabilityFiles = (options.capabilityFiles ?? []).map((file) => path.resolve(file));
     this.lifecycleTimeoutMs = options.lifecycleTimeoutMs ?? 15000;
     this.readCliHelp = options.readCliHelp ?? (async (executable) => {
@@ -251,6 +255,7 @@ export class ClaudeCodeDriver implements HostDriver {
       executable: this.executable, platform: this.platform, ptyFactory: this.ptyFactory,
       stopProcessTree: this.stopTree, timeoutMs: this.lifecycleTimeoutMs,
       mcpConfigPath: preparedMcp.path, bridgeServerName,
+        observeCompaction: this.observeCompaction,
       capabilityFiles: this.capabilityFiles,
       cleanup: preparedMcp.cleanup,
     });
