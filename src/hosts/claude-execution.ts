@@ -1,20 +1,25 @@
 import { randomUUID } from "node:crypto";
 import type { ClaudeHookInput } from "./claude-lifecycle.js";
 
-interface Execution { name: string; admission?: string; awaitingResult?: boolean }
+interface Execution {
+  name: string;
+  admission?: string;
+  awaitingResult?: boolean;
+  stoppedChildren?: Set<string>;
+}
 
 const TERMINAL_BACKGROUND_STATES = new Set([
   "completed", "complete", "succeeded", "success", "failed", "error", "stopped",
-  "cancelled", "canceled", "terminated",
+  "cancelled", "canceled", "terminated", "killed",
 ]);
-const TERMINAL_BACKGROUND_EVENTS = new Set(["TaskCompleted"]);
 
 /** Volatile execution ownership only: no arguments, results, claims or history. */
 export class ClaudeExecutionBoundary {
   private readonly tools = new Map<string, Execution>();
   private readonly agents = new Set<string>();
   private readonly admissions = new Map<string, string>();
-  private readonly backgroundTasks = new Set<string>();
+  // The value is the original launch, never a later poll or stop call.
+  private readonly backgroundTasks = new Map<string, string | undefined>();
   private submitting = false;
   private uncontained = false;
   private retained: string | undefined;
@@ -37,6 +42,12 @@ export class ClaudeExecutionBoundary {
     return [...this.tools.keys()].filter(id => id !== except);
   }
 
+  pendingLaunches(): [string, string][] {
+    return [...this.backgroundTasks].filter((pair): pair is [string, string] => !!pair[1]);
+  }
+
+  get pendingJobs(): number { return this.backgroundTasks.size; }
+
   preTool(event: ClaudeHookInput): Record<string, unknown> {
     const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
     if (this.submitting) return deny("LoopForge submission is in progress; no new work may start");
@@ -57,19 +68,31 @@ export class ClaudeExecutionBoundary {
   }
 
   observe(event: ClaudeHookInput): void {
-    if (event.hook_event_name === "SubagentStart") {
+    if (event.hook_event_name === "BackgroundTaskTerminal") {
+      // A delayed notification cannot drain another launch or a foreground
+      // tool. Native TaskCompleted belongs to the task list, not shell jobs.
+      const id = event.backgroundTaskId;
+      if (!event.agent_id && id && event.launchToolUseId && this.backgroundTasks.get(id) === event.launchToolUseId)
+        this.backgroundTasks.delete(id);
+    } else if (event.hook_event_name === "SubagentStart") {
       if (event.agent_id) this.agents.add(event.agent_id);
       else this.uncontained = true;
     } else if (event.hook_event_name === "SubagentStop") {
-      if (event.agent_id) this.agents.delete(event.agent_id);
-    } else if (["PostToolUse", "PostToolUseFailure", "PermissionDenied", ...TERMINAL_BACKGROUND_EVENTS].includes(event.hook_event_name)) {
+      if (event.agent_id && this.agents.delete(event.agent_id)) {
+        // A fast child can already have stopped when the launch result
+        // arrives. Retain this fact only for Agent calls still in flight.
+        for (const tool of this.tools.values()) {
+          if (tool.name === "Agent") (tool.stoppedChildren ??= new Set()).add(event.agent_id);
+        }
+      }
+    } else if (["PostToolUse", "PostToolUseFailure", "PermissionDenied"].includes(event.hook_event_name)) {
+      const execution = event.tool_use_id ? this.tools.get(event.tool_use_id) : undefined;
       if (event.launchedAgentId && event.tool_name === "Agent" && event.hook_event_name === "PostToolUse" &&
           !event.backgroundTaskId && event.backgroundTaskState === "async_launched") {
         // PostToolUse can precede SubagentStart. Account for the child now;
         // the same ID starting later is idempotent. Missing stops stay blocked.
-        this.agents.add(event.launchedAgentId);
+        if (!execution?.stoppedChildren?.has(event.launchedAgentId)) this.agents.add(event.launchedAgentId);
       } else this.observeBackgroundTask(event);
-      const execution = event.tool_use_id ? this.tools.get(event.tool_use_id) : undefined;
       if (execution?.awaitingResult) {
         this.retained = event.hook_event_name === "PostToolUse" && !event.agent_id &&
           event.tool_name === execution.name ? event.resultDigest : undefined;
@@ -83,22 +106,24 @@ export class ClaudeExecutionBoundary {
     // A denied request describes intent only. Failure of a control call
     // describes that call, not the lifecycle of the task it targeted.
     if (event.hook_event_name === "PermissionDenied") return;
-    if (event.hook_event_name === "PostToolUseFailure" &&
-        (event.tool_name === "TaskStop" || event.tool_name === "TaskOutput")) return;
+    const control = event.tool_name === "TaskStop" || event.tool_name === "TaskOutput";
+    if (event.hook_event_name === "PostToolUseFailure" && control) return;
     const id = event.backgroundTaskId;
     if (!id) {
       // A background signal without a stable task identity cannot be retired
       // safely. Preserve the fail-closed behavior for that case.
-      if (event.background || TERMINAL_BACKGROUND_EVENTS.has(event.hook_event_name)) this.uncontained = true;
+      if (event.background) this.uncontained = true;
       return;
     }
     const state = event.backgroundTaskState?.trim().toLowerCase();
-    const terminal = TERMINAL_BACKGROUND_EVENTS.has(event.hook_event_name) ||
-      (state !== undefined && TERMINAL_BACKGROUND_STATES.has(state));
-    if (terminal) this.backgroundTasks.delete(id);
-    else if (event.background || state === "running" || state === "started" ||
+    if (state && TERMINAL_BACKGROUND_STATES.has(state)) {
+      if (control && event.hook_event_name === "PostToolUse") this.backgroundTasks.delete(id);
+    } else if (event.background || state === "running" || state === "started" ||
         state === "async_launched" || state === "remote_launched") {
-      this.backgroundTasks.add(id);
+      const launch = control ? undefined : event.tool_use_id;
+      const previous = this.backgroundTasks.get(id);
+      if (previous && launch && previous !== launch) this.uncontained = true;
+      else this.backgroundTasks.set(id, previous || launch);
     }
   }
 
@@ -126,7 +151,7 @@ export class ClaudeExecutionBoundary {
     if (other) reasons.push(`${other} other tool call${other === 1 ? "" : "s"} must finish`);
     if (this.agents.size) reasons.push(`${this.agents.size} subagent${this.agents.size === 1 ? "" : "s"} must finish`);
     if (this.backgroundTasks.size) {
-      const ids = [...this.backgroundTasks].filter(id => /^[A-Za-z0-9_-]{1,64}$/.test(id)).slice(0, 4);
+      const ids = [...this.backgroundTasks.keys()].filter(id => /^[A-Za-z0-9_-]{1,64}$/.test(id)).slice(0, 4);
       const details = ids.length ? ` (${ids.join(", ")})` : "";
       reasons.push(`No terminal event yet for ${this.backgroundTasks.size} background task${this.backgroundTasks.size === 1 ? "" : "s"}${details}`);
     }

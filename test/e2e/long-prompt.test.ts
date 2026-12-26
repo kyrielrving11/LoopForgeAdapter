@@ -52,7 +52,9 @@ for (const length of [38188, 117846]) test("Windows delivers a " + length + "-un
         const env: NodeJS.ProcessEnv = {};
         for (const key of ["SystemRoot", "PATH", "ComSpec", "ProgramFiles", "WINDIR", "PATHEXT",
           "LOOPFORGE_CLAUDE_HOOK_ENDPOINT", "LOOPFORGE_CLAUDE_HOOK_TOKEN"]) {
-          if (options.env[key]) env[key] = options.env[key];
+          // A copied Windows environment is a case-sensitive JS object.
+          const source = Object.keys(options.env).find(k => k.toUpperCase() === key.toUpperCase());
+          if (source && options.env[source]) env[key] = options.env[source];
         }
         Object.assign(env, {
           HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, TEMP: root, TMP: root,

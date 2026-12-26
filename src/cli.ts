@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { StdioMcpClient } from "./mcp/stdio-client.js";
 import { ClaudeCodeDriver } from "./hosts/claude.js";
 import { LoopForgeSupervisor } from "./supervisor.js";
-import type { InvocationHandle, TurnEnd } from "./host/contracts.js";
+import type { InvocationHandle, TurnStop } from "./host/contracts.js";
 
 const HELP = `LoopForge Adapter
 
@@ -276,7 +276,7 @@ async function drive(
   onInterrupt: () => void,
   unattended: boolean,
   log: LifecycleLog | undefined,
-  onUnfinished: (invocation: InvocationHandle, event: TurnEnd) => Promise<number | undefined>,
+  onUnfinished: (invocation: InvocationHandle, event: TurnStop) => Promise<number | undefined>,
 ): Promise<number | undefined> {
   let invocation: InvocationHandle | undefined = initial;
   const interactive = !unattended && process.stdin.isTTY;
@@ -303,7 +303,8 @@ async function drive(
         }
         if (event.type === "output") process.stdout.write(event.data);
         if (event.type === "diagnostic") process.stderr.write(`[LoopForge Adapter] ${event.message}\n`);
-        if (event.type === "turn_ended") {
+        if (event.type === "turn_ended" ||
+            (event.type === "turn_waiting" && unattended && supervisor.awaitingOperator)) {
           if (supervisor.activeInvocationId !== invocation.invocationId) continue;
           if (invocation.isCurrentTurnEnd?.(event) === false) continue;
           process.stderr.write(`[LoopForge Adapter] Claude turn ended (${event.reason}); the LoopForge round is still open.\n`);
@@ -357,7 +358,7 @@ export async function run(argv = process.argv.slice(2), stage?: import("./stage.
   let interrupt: Promise<number> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const pause = async (exitCode: number, reason: Parameters<LifecycleLog["stop"]>[0],
-      after?: { invocation: InvocationHandle; event: TurnEnd }): Promise<number | undefined> => {
+      after?: { invocation: InvocationHandle; event: TurnStop }): Promise<number | undefined> => {
     const loopId = supervisor.activeLoopIdValue;
     try {
       const result = await supervisor.pause(after);

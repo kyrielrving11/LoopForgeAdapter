@@ -144,6 +144,7 @@ export class Handoff {
   queueInput(): void { this.queued++; }
   takeInput(): void { this.queued--; }
   get hasQueuedInput(): boolean { return this.queued > 0; }
+  get awaitingOperator(): boolean { return !!this.assistance; }
 
   /** The core has no lease during an assistance pause. Keep exact edits
    * only in this trusted embedding until the matching answer is accepted. */

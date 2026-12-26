@@ -9,11 +9,12 @@ export interface ClaudeRawHookInput extends ClaudeHookInput {
   tool_response?: Record<string, unknown> | unknown[];
   task_id?: unknown;
   taskId?: unknown;
+  background_tasks?: unknown;
 }
 
 const TASK_STATES = new Set([
   "running", "started", "async_launched", "remote_launched", "completed", "complete",
-  "succeeded", "success", "failed", "error", "stopped", "cancelled", "canceled", "terminated",
+  "succeeded", "success", "failed", "error", "stopped", "cancelled", "canceled", "terminated", "killed",
 ]);
 
 function stringValue(...values: unknown[]): string | undefined {
@@ -48,29 +49,40 @@ export function normalizeClaudeHookInput(raw: ClaudeRawHookInput): ClaudeHookInp
   const response = Array.isArray(raw.tool_response) ? undefined : raw.tool_response;
   const resultDigest = nativeResult(raw);
   const isTaskControl = raw.tool_name === "TaskOutput" || raw.tool_name === "TaskStop";
-  const taskId = stringValue(
-    raw.backgroundTaskId,
-    response?.backgroundTaskId,
-    response?.task_id,
-    response?.taskId,
-    raw.task_id,
-    raw.taskId,
-    ...(isTaskControl ? [raw.tool_input?.task_id, raw.tool_input?.taskId] : []),
-  );
-  const background = (["Bash", "PowerShell", "Agent", "Task"].includes(raw.tool_name ?? "") &&
-    (raw.tool_input?.run_in_background === true || raw.tool_input?.isolation === "remote")) ||
-    response?.isAsync === true || response?.status === "async_launched" ||
-    response?.status === "remote_launched" || typeof response?.backgroundTaskId === "string" ||
-    typeof response?.task_id === "string" || typeof response?.taskId === "string";
+  // TaskCreate/TaskUpdate and unrelated MCP outputs use a different ID space.
+  const launch = ["Bash", "PowerShell", "Agent", "Task", "Monitor"].includes(raw.tool_name ?? "");
+  const nested = isTaskControl && response?.task && typeof response.task === "object"
+    ? response.task as Record<string, unknown> : undefined;
+  const target = isTaskControl ? stringValue(raw.tool_input?.task_id, raw.tool_input?.taskId) : undefined;
+  const ids = (launch || isTaskControl) ? [
+    raw.backgroundTaskId, response?.backgroundTaskId, response?.background_task_id,
+    response?.task_id, response?.taskId, nested?.task_id, nested?.taskId, nested?.id, raw.task_id, raw.taskId, target,
+  ].filter((value): value is string => typeof value === "string" && !!value) : [];
+  const conflict = new Set(ids).size > 1;
+  const taskId = conflict ? undefined : ids[0];
+  const background = launch && (conflict || !!taskId || response?.isAsync === true ||
+    response?.status === "async_launched" || response?.status === "remote_launched" ||
+    (raw.hook_event_name !== "PostToolUseFailure" &&
+      (raw.tool_input?.run_in_background === true || raw.tool_input?.isolation === "remote")));
   // Some native Agent schemas always launch asynchronously. The child ID
   // is correlated only with SubagentStop, never a generic task completion.
   const launchedAgentId = raw.hook_event_name === "PostToolUse" && raw.tool_name === "Agent" &&
-    raw.tool_input?.isolation !== "remote" && response?.status === "async_launched" && !taskId
+    !conflict && raw.tool_input?.isolation !== "remote" && response?.status === "async_launched" && !taskId
     ? stringValue(response.agentId) : undefined;
-  const reportedState = taskState(raw.backgroundTaskState) ?? taskState(response?.status) ?? taskState(response?.state);
-  const backgroundTaskState = raw.tool_name === "TaskStop" && raw.hook_event_name === "PostToolUse"
-    ? "stopped"
-    : reportedState;
+  // A poll's retrieval_status describes the read. Only the nested task's
+  // status describes the job when that structured result is present.
+  const reportedState = nested ? taskState(nested.status) ?? taskState(nested.state) :
+    taskState(raw.backgroundTaskState) ?? taskState(response?.status) ?? taskState(response?.state);
+  const successfulControl = isTaskControl && !!target && !conflict &&
+    raw.hook_event_name === "PostToolUse" && !response?.isError && !response?.error && response?.success !== false;
+  let backgroundTaskState = launch ? reportedState : undefined;
+  if (successfulControl && raw.tool_name === "TaskStop") {
+    if ((!reportedState && response?.status === undefined && response?.state === undefined) ||
+        (reportedState && ["success", "stopped", "killed", "completed"].includes(reportedState)))
+      backgroundTaskState = "stopped";
+  } else if (successfulControl && (!response?.retrieval_status || response.retrieval_status === "success")) {
+    backgroundTaskState = reportedState;
+  }
 
   return {
     hook_event_name: raw.hook_event_name,

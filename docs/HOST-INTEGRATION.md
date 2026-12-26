@@ -84,6 +84,30 @@ is denied because scheduled work can outlive the host lifecycle without an
 observable retirement signal. Child Agents cannot call LoopForge governance
 tools.
 
+### Background jobs at a round boundary
+
+Claude can move a shell command into the background even when the original
+call requested foreground execution. The adapter retains the native job ID
+and its launching tool call within the current invocation. An explicit
+successful stop or a terminal task result can release that job. Claude's
+[TaskCompleted hook](https://code.claude.com/docs/en/hooks#taskcompleted)
+applies to the task list and cannot release shell jobs.
+
+Before a submission, held restart or native Stop, the hook can reconcile
+pending launches against typed task notifications in the current main
+session's local transcript. The job ID and launch ID must both match.
+Ordinary text, quoted output, child sessions, failed polls and elapsed time
+do not release a launch. Missing evidence leaves execution blocked.
+The hook sends only matched identities to the driver. Optional lifecycle
+logging records the change and pending count. No command, transcript path
+or notification text is copied into the log or the next prompt.
+
+In unattended mode an operator request acknowledged by the core already
+pauses the round. At the next current main-turn Stop the supervisor retires
+the host, including outstanding work, and confirms the pause. No evaluation,
+completion or automatic successor is produced. An ordinary Stop with
+unfinished background work continues to wait for the host.
+
 The original settings and skill files are never rewritten. The launch
 snapshot can still contain operational helper commands and an explicit MCP
 configuration can contain credentials; treat local temporary files according

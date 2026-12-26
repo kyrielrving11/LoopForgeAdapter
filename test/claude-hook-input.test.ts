@@ -57,7 +57,7 @@ test("TaskOutput completion normalization correlates by task ID without forwardi
   });
 });
 
-test("TaskCompleted hook normalization carries its task identity", () => {
+test("TaskCompleted belongs to the planning list and cannot close a background task", () => {
   const normalized = normalizeClaudeHookInput({
     hook_event_name: "TaskCompleted",
     session_id: "native",
@@ -70,7 +70,6 @@ test("TaskCompleted hook normalization carries its task identity", () => {
     session_id: "native",
     cwd: "/workspace",
     background: false,
-    backgroundTaskId: "task-1",
   });
 });
 

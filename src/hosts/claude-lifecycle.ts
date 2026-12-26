@@ -21,6 +21,8 @@ export interface ClaudeHookInput {
   background?: boolean;
   /** Host task identity for tracking asynchronous execution ownership. */
   backgroundTaskId?: string;
+  /** Only for a host notification, distinct from the current tool call. */
+  launchToolUseId?: string;
   /** Local Agent launch identity, distinct from the caller and task IDs. */
   launchedAgentId?: string;
   /** Host task lifecycle state; only control metadata, never task output. */

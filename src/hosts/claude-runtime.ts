@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HeldPrompt, HostEvent, InvocationHandle, InvocationInput, InvocationStopReason, TurnEnd } from "../host/contracts.js";
+import type { HeldPrompt, HostEvent, InvocationHandle, InvocationInput, InvocationStopReason, TurnEnd, TurnStop } from "../host/contracts.js";
 import type { PtyFactory, PtyProcess, StopProcessTree } from "./claude.js";
 import { ClaudeLifecycleServer, claudePromptHash, type ClaudeHookInput } from "./claude-lifecycle.js";
 import { claudeIsolation, exposeClaudeSkills } from "./claude-isolation.js";
@@ -19,7 +19,7 @@ class ClaudeInvocation implements InvocationHandle {
   private closed = false;
   private suspended = false;
   private ended: TurnEnd | undefined;
-  private pendingStop: TurnEnd["reason"] | undefined;
+  private pendingStop: Extract<TurnStop, { type: "turn_waiting" }> | undefined;
   private compactSequence = 0;
   constructor(readonly sessionId: string, readonly pid: number, private readonly input: (data: string) => void,
     readonly takeRetainedPrompt: () => string | undefined) {}
@@ -28,7 +28,9 @@ class ClaudeInvocation implements InvocationHandle {
     this.input(data);
   }
   suspend(): void { this.suspended = true; }
-  isCurrentTurnEnd(event: TurnEnd): boolean { return this.ended === event && !this.suspended; }
+  isCurrentTurnEnd(event: TurnStop): boolean {
+    return (this.ended === event || this.pendingStop === event) && !this.suspended && !this.closed;
+  }
   resumeWork(): void {
     this.ended = undefined;
     this.pendingStop = undefined;
@@ -37,13 +39,14 @@ class ClaudeInvocation implements InvocationHandle {
     // A child may be announced after Stop but before the CLI consumes it.
     if (!reason && state === "pending" && this.ended) reason = this.ended.reason;
     if (reason) {
-      const alreadyWaiting = this.pendingStop === reason;
       this.ended = undefined;
-      this.pendingStop = reason;
-      if (state === "pending" && !alreadyWaiting) this.push({ type: "turn_waiting", reason });
+      if (this.pendingStop?.reason !== reason) {
+        this.pendingStop = { type: "turn_waiting", reason };
+        if (state === "pending") this.push(this.pendingStop);
+      }
     }
     if (!this.pendingStop || state === "pending") return;
-    this.ended = { type: "turn_ended", reason: this.pendingStop,
+    this.ended = { type: "turn_ended", reason: this.pendingStop.reason,
       ...(state === "unconfirmed" ? { unconfirmed: true } : {}) };
     this.pendingStop = undefined;
     this.push(this.ended);
@@ -207,7 +210,6 @@ export class ClaudeRuntime {
         PostToolUse: [{ hooks: [hook] }], PostToolUseFailure: [{ hooks: [hook] }], PermissionDenied: [{ hooks: [hook] }],
         SubagentStart: [{ hooks: [hook] }], SubagentStop: [{ hooks: [hook] }],
         Stop: [{ hooks: [hook] }], StopFailure: [{ hooks: [hook] }],
-        TaskCompleted: [{ hooks: [hook] }],
         ...(input.onDelivered || this.options.observeCompaction ? {
           PostCompact: [{ hooks: [{ type: "command", command, timeout: 10 }] }],
         } : {}),
@@ -481,7 +483,7 @@ export class ClaudeRuntime {
       } };
       if (!this.delivery && !event.agent_id && ["Stop", "StopFailure"].includes(event.hook_event_name)) {
         this.active?.observeStop(this.execution!.turnState, event.hook_event_name === "Stop" ? "response_completed" : "api_error");
-        return {};
+        return { pendingLaunches: this.execution!.pendingLaunches(), pendingToolIds: this.execution!.pendingToolIds("") };
       }
       if (!event.agent_id && event.hook_event_name === "UserPromptSubmit") this.active?.resumeWork();
       if (event.hook_event_name === "PreToolUse") {
@@ -491,13 +493,18 @@ export class ClaudeRuntime {
         if (output.adapterAdmission && event.tool_use_id && ["loopforge_next", "loopforge_restart_held"].some(
           name => event.tool_name === `mcp__${this.options.bridgeServerName}__${name}`)) {
           output.pendingToolIds = this.execution!.pendingToolIds(event.tool_use_id);
+          output.pendingLaunches = this.execution!.pendingLaunches();
         }
         return output;
       }
       if (event.hook_event_name === "PermissionDenied") {
         this.report(`Claude denied ${event.tool_name ?? "a pending tool"}. Check workspace permission rules if progress stalls.`);
       }
+      const before = this.execution!.pendingJobs;
       this.execution!.observe(event);
+      const pending = this.execution!.pendingJobs;
+      if (before !== pending) this.active?.push({ type: "background_task", pending,
+        change: pending > before ? "tracked" : event.hook_event_name === "BackgroundTaskTerminal" ? "notification" : "control" });
       this.active?.observeStop(this.execution!.turnState);
       return {};
     }

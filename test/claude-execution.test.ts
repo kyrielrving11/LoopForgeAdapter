@@ -40,7 +40,7 @@ for (const tool of ["TaskStop", "TaskOutput"]) {
     const token = admission(boundary.preTool(event("PreToolUse", "submit", submit)));
     assert.equal(boundary.canReplace(), false);
     assert.throws(() => boundary.begin("loopforge_next", token), /background task \(job-1\)/);
-    boundary.observe(event("TaskCompleted", "", "Task", { backgroundTaskId: "job-1" }));
+    boundary.observe(event("PostToolUse", "poll", "TaskOutput", { backgroundTaskId: "job-1", backgroundTaskState: "completed" }));
     boundary.begin("loopforge_next", token)();
   });
 }
@@ -62,7 +62,7 @@ test("a denied submission reports only remaining blockers without consuming its 
     assert(!error.message.includes(token));
     return true;
   });
-  boundary.observe(event("TaskCompleted", "", "Monitor", { backgroundTaskId: "job-1" }));
+  boundary.observe(event("BackgroundTaskTerminal", "", "Monitor", { backgroundTaskId: "job-1", launchToolUseId: "launch" }));
   begin()();
   assert.throws(begin, /no current/);
 });
@@ -125,7 +125,7 @@ test("native background work and monitoring remain available while cron and suba
   assert.match(JSON.stringify(boundary.preTool(event("PreToolUse", "cron", "CronCreate"))), /deny/);
   assert.match(JSON.stringify(boundary.preTool(event("PreToolUse", "nested", submit, { agent_id: "child" }))), /deny/);
   assert.equal(boundary.canReplace(), false);
-  boundary.observe(event("TaskCompleted", "", "", { backgroundTaskId: "task-1" }));
+  boundary.observe(event("BackgroundTaskTerminal", "", "", { backgroundTaskId: "task-1", launchToolUseId: "bg" }));
   assert.equal(boundary.canReplace(), true);
   const token = admission(boundary.preTool(event("PreToolUse", "main", submit)));
   boundary.begin("loopforge_next", token)();
@@ -218,6 +218,22 @@ for (const startFirst of [true, false]) test(`async Agent requires its own stop 
   boundary.observe(event("SubagentStop", "", "Agent", { agent_id: "child" }));
   boundary.begin("loopforge_next", token)();
   assert.equal(boundary.canReplace(), true);
+});
+
+test("a completed child is not resurrected by a late launch result, or forgotten on a later launch", () => {
+  const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+  const launch = (id: string) => event("PostToolUse", id, "Agent", {
+    background: true, backgroundTaskState: "async_launched", launchedAgentId: "fast",
+  });
+  boundary.preTool(event("PreToolUse", "first", "Agent"));
+  boundary.observe(event("SubagentStart", "", "Agent", { agent_id: "fast" }));
+  boundary.observe(event("SubagentStop", "", "Agent", { agent_id: "fast" }));
+  assert.equal(boundary.turnState, "pending");
+  boundary.observe(launch("first"));
+  assert.equal(boundary.turnState, "idle");
+  boundary.preTool(event("PreToolUse", "later", "Agent"));
+  boundary.observe(launch("later"));
+  assert.equal(boundary.turnState, "pending");
 });
 
 test("agent and trusted request switches cannot cross a running tool", () => {

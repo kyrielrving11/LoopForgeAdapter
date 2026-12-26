@@ -1,6 +1,7 @@
 import { callClaudeLifecycleHook } from "./claude-lifecycle.js";
 import { normalizeClaudeHookInput, type ClaudeRawHookInput } from "./claude-hook-input.js";
 import { confirmedToolDenials } from "./claude-denials.js";
+import { confirmedBackgroundTasks } from "./claude-notifications.js";
 import { HOST_ADMISSION_FIELD } from "../host/contracts.js";
 
 async function run(): Promise<void> {
@@ -18,6 +19,16 @@ async function run(): Promise<void> {
   // prompts, or any other content in Claude's hook envelope.
   const input = normalizeClaudeHookInput(raw);
   const output = await callClaudeLifecycleHook({ address, token }, input);
+  const launches = output.pendingLaunches;
+  delete output.pendingLaunches;
+  if (Array.isArray(launches) && launches.length) {
+    for (const [backgroundTaskId, launchToolUseId] of await confirmedBackgroundTasks(raw, launches)) {
+      await callClaudeLifecycleHook({ address, token }, {
+        session_id: input.session_id, cwd: input.cwd, hook_event_name: "BackgroundTaskTerminal",
+        backgroundTaskId, launchToolUseId,
+      });
+    }
+  }
   const pending = output.pendingToolIds;
   delete output.pendingToolIds;
   if (Array.isArray(pending) && pending.length) {

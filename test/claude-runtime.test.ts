@@ -167,9 +167,12 @@ test("native turn end is observable without declaring completion, clearing tools
     await event("PreToolUse", "native", { tool_use_id: "async", tool_name: "Bash" });
     await event("PostToolUse", "native", { tool_use_id: "async", tool_name: "Bash", background: true, backgroundTaskId: "job" });
     await event("Stop");
-    await event("TaskCompleted", "native", { backgroundTaskId: "other" });
     await event("TaskCompleted", "native", { backgroundTaskId: "job" });
-    await event("TaskCompleted", "native", { backgroundTaskId: "job" });
+    await event("BackgroundTaskTerminal", "stale", { backgroundTaskId: "job", launchToolUseId: "async" });
+    await event("BackgroundTaskTerminal", "native", { backgroundTaskId: "job", launchToolUseId: "other" });
+    await assert.rejects(driver.replaceInvocation(invocation, { prompt: "next", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace }), /not drained/);
+    await event("BackgroundTaskTerminal", "native", { backgroundTaskId: "job", launchToolUseId: "async" });
+    await event("BackgroundTaskTerminal", "native", { backgroundTaskId: "job", launchToolUseId: "async" });
     await event("SubagentStart", "native", { agent_id: "child" });
     await event("Stop");
     // A new user turn invalidates the old Stop, even if the child finishes later.

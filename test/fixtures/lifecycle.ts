@@ -116,6 +116,13 @@ export async function inspect(project: string, loopId: string): Promise<Inspecte
   return JSON.parse(result.stdout) as InspectedLoop;
 }
 
+export async function inspectRound(project: string, loopId: string, round: number) {
+  const result = await execFileAsync(process.execPath, [loopforgeCli, "inspect", loopId, "--round", String(round), "--json"], {
+    cwd: project, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
+  });
+  return JSON.parse(result.stdout) as { feedback?: unknown; events: { operator_assistance_request?: unknown }[] };
+}
+
 export class ControlledHost extends ScriptedHost {
   compact: (() => Promise<string>) | undefined;
   beforeDelivery: ((input: InvocationInput) => void) | undefined;

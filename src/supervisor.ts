@@ -6,7 +6,7 @@ import { restoreCurrent } from "./mcp/restore.js";
 import { RequestBoundary, type AnswerReceipt, type TrustedRequest } from "./request-boundary.js";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason, TurnEnd } from "./host/contracts.js";
+import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason, TurnStop } from "./host/contracts.js";
 import { contextReason, label, ToolObserver, type ToolAudit } from "./tool-audit.js";
 import { LoopForgeMcpBridge, singleObject, type BridgeCallResult, type LoopForgeMcpClient } from "./mcp/bridge.js";
 import { BridgeControlServer, type BridgeControlRequest, type BridgeControlResponse, type BridgeToolDecision } from "./mcp/control.js";
@@ -84,6 +84,7 @@ export class LoopForgeSupervisor {
   private readonly stage: Stage | undefined;
   private yielded = false;
   get stageYielded(): boolean { return this.yielded; }
+  get awaitingOperator(): boolean { return this.handoff?.awaitingOperator === true; }
   private handoff: Handoff | undefined;
   private retirementUnconfirmed = false;
   private requests: RequestBoundary | undefined;
@@ -200,7 +201,7 @@ export class LoopForgeSupervisor {
     }
     const retained = this.handoff && name === "loopforge_next" ? current.takeRetainedPrompt?.() : undefined;
     const decision = await this.bridge.callAgentTool(name, args, retained);
-    if (name === "loopforge_operator_assist" && this.handoff && this.requests) {
+    if (name === "loopforge_operator_assist" && this.handoff) {
       let revised: McpToolResult | undefined;
       try { revised = await this.handoff.assistanceResult(args, decision); }
       catch (error) {
@@ -248,13 +249,16 @@ export class LoopForgeSupervisor {
     });
   }
 
-  async pause(after?: { invocation: InvocationHandle; event: TurnEnd }): Promise<McpToolResult | undefined> {
+  async pause(after?: { invocation: InvocationHandle; event: TurnStop }): Promise<McpToolResult | undefined> {
     return this.runExclusive(async () => {
       const current = this.active;
       const sessionId = this.activeSessionId;
       if (!current || !sessionId) return undefined;
       // The Stop may have been queued behind a handoff or a new native turn.
       if (after && (current !== after.invocation || current.isCurrentTurnEnd?.(after.event) === false)) return undefined;
+      // An ordinary waiting host is still working. Only an acknowledged
+      // assistance pause can retire it without a drain or a submission.
+      if (after?.event.type === "turn_waiting" && (!this.awaitingOperator || !current.isCurrentTurnEnd)) return undefined;
       this.requests = undefined;
       await this.retire(current, "user_interrupt");
       return this.loopforge.callTool("loopforge_pause", { sessionId });

@@ -46,6 +46,10 @@ export class LifecycleLog {
       case "compaction":
         record.trigger = event.trigger;
         break;
+      case "background_task":
+        record.change = event.change;
+        record.pending = event.pending;
+        break;
       case "compact":
         record.sequence = event.sequence;
         record.phase = event.phase;

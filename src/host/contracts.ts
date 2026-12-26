@@ -49,14 +49,15 @@ export type TurnEnd = {
   /** Host work lacked a stable identity. Do not infer a clean drain. */
   unconfirmed?: true;
 };
+export type TurnStop = TurnEnd | { type: "turn_waiting"; reason: TurnEnd["reason"] };
 
 export type HostEvent =
   | { type: "started"; pid: number; sessionId: string; resumed?: boolean }
   | { type: "output"; data: string }
   | { type: "diagnostic"; message: string }
   /** Native turn ended; this is neither a LoopForge submission nor completion. */
-  | TurnEnd
-  | { type: "turn_waiting"; reason: TurnEnd["reason"] }
+  | TurnStop
+  | { type: "background_task"; change: "tracked" | "notification" | "control"; pending: number }
   | { type: "compaction"; trigger: "auto" | "manual" | "unknown" }
   /** Prepared means a hook response was constructed, not consumed by the model. */
   | { type: "compact"; sequence: number; phase: "observed" | "blocked" }
@@ -73,7 +74,7 @@ export interface InvocationHandle extends AsyncIterable<HostEvent> {
    * context loss. Absent on hosts without this capability. */
   takeRetainedPrompt?(): string | undefined;
   /** Recheck an asynchronously consumed Stop against any newer host work. */
-  isCurrentTurnEnd?(event: TurnEnd): boolean;
+  isCurrentTurnEnd?(event: TurnStop): boolean;
   write(data: string): void;
 }
 
