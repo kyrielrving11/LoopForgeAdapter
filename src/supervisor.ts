@@ -400,9 +400,13 @@ export class LoopForgeSupervisor {
     this.host.updatePrompt!(invocation, () => this.runExclusive(async () => {
       if (invocation !== this.active || this.handoff !== owner || owner.held !== expected)
         throw new Error("Compact from an inactive invocation");
+      if (owner.hasQueuedInput) throw new Error("Pending input before compact recovery");
       await owner.verify(invocation);
       const prompt = await restoreCurrent(this.compactClient(invocation), owner.loopId, expected);
       await owner.verify(invocation);
+      // Intake is announced synchronously, but cannot rotate the handle
+      // until this read releases the supervisor queue.
+      if (owner.hasQueuedInput) throw new Error("Pending input superseded compact recovery");
       return prompt;
     }));
   }

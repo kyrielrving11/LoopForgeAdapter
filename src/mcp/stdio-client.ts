@@ -49,6 +49,7 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   }
 
   private channel?: string;
+  private nativeReceipts = false;
   private generation = 0;
   private instanceId: string | undefined;
 
@@ -61,12 +62,13 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   async hostRequest(args: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (!this.channel) throw new Error("Host control unavailable");
     const reply = await this.request("loopforge/host", { ...args, channel: this.channel });
-    const state = reply.control as { generation: number; instance?: { instanceId: string } } | undefined;
+    const state = reply.control as { phase: string; generation: number; instance?: { instanceId: string } } | undefined;
     if (state) {
+      // Inspection can invalidate an old binding, never establish one.
+      const active = state.phase === "active" ? state.instance?.instanceId : undefined;
+      if (args.action === "activate") this.instanceId = active;
+      else if (state.generation !== this.generation || active !== this.instanceId) this.instanceId = undefined;
       this.generation = state.generation;
-      // An inspection is not proof of ownership. Only bind this peer on activation.
-      if (args.action === "activate") this.instanceId = state.instance?.instanceId;
-      if (args.action === "prepare") this.instanceId = undefined;
     }
     return reply;
   }
@@ -98,7 +100,8 @@ export class StdioMcpClient implements LoopForgeMcpClient {
 
   async callTool(name: string, args: Record<string, unknown>, retainedPrompt?: string): Promise<McpToolResult> {
     const result = await this.request("tools/call", { name, arguments: args,
-      ...(this.channel && name === "loopforge_next" && retainedPrompt ? { retainedPrompt } : {}),
+      ...(this.nativeReceipts && this.instanceId && name === "loopforge_next" && retainedPrompt
+        ? { retainedPrompt } : {}),
       ...(this.channel ? { channel: this.channel, generation: this.generation, instanceId: this.instanceId } : {}) });
     return result as McpToolResult;
   }
@@ -123,6 +126,7 @@ export class StdioMcpClient implements LoopForgeMcpClient {
     }
     this.child = undefined;
     this.started = undefined;
+    delete this.channel;
     this.generation = 0;
     this.instanceId = undefined;
   }
@@ -141,6 +145,7 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   private async startTransport(): Promise<void> {
     const env: NodeJS.ProcessEnv = { ...process.env, ...this.options.env };
     delete env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG;
+    delete env.LOOPFORGE_HOST_CHANNEL;
     if (this.channel) env.LOOPFORGE_HOST_CHANNEL = this.channel;
     const spawnOptions = {
       ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }),
@@ -171,12 +176,14 @@ export class StdioMcpClient implements LoopForgeMcpClient {
     if (this.failure || this.child !== child) throw this.failure ?? new Error("MCP client closed");
     const caps = initialized.capabilities as {
       tools?: { listChanged?: boolean };
-      experimental?: Record<string, { confirmation: string }>;
+      experimental?: Record<string, { confirmation?: string; continuation?: string }>;
     } | undefined;
     this.staticTools = caps?.tools?.listChanged === false;
     if (this.channel) {
-      if (caps?.experimental?.["loopforge/context"]?.confirmation !== "host_control_v1")
+      const context = caps?.experimental?.["loopforge/context"];
+      if (context?.confirmation !== "host_control_v1")
         throw new Error("Missing LoopForge host control v1");
+      this.nativeReceipts = context.continuation === "native_receipt_v1";
     }
     this.instructions = typeof initialized.instructions === "string" ? initialized.instructions : undefined;
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`);
@@ -218,6 +225,7 @@ export class StdioMcpClient implements LoopForgeMcpClient {
 
   private failTransport(error: Error): void {
     this.failure ??= error;
+    this.nativeReceipts = false;
     this.instructions = undefined;
     this.staticTools = false;
     this.catalog = undefined;

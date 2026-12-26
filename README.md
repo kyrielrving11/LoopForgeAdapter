@@ -93,7 +93,8 @@ For a continuation or retry in that same invocation, LoopForge can shorten
 unchanged optional background. The adapter confirms the initial prompt at
 activation. Later it needs a main-agent `PostToolUse` for the admitted
 `loopforge_next` with both original MCP text blocks. The hook relay hashes
-the pair locally. Only the digest can travel on the private control channel.
+the pair locally. Only an activated instance with the negotiated
+`native_receipt_v1` capability can forward this digest over private control.
 Joined, partial or unrecognised results leave the next prompt at full length.
 
 A compact event clears pending and confirmed receipts even with diagnostic
@@ -101,6 +102,11 @@ logging disabled. Repeated recovery reads never count as delivery. After
 compaction, a new complete delivery must be observed before shortening
 resumes. The agent can use `view="inputs", select="read"` to open an
 `unchanged` reference or inspect the live `deliveryRef` in Explain.
+
+Recovery checks the live handle, round, attempt and canonical
+`workDeliveryRef` on both sides of the paged read. A different delivery,
+an orientation-only response or a queued trusted revision blocks stale
+recovery. Read current work again after intake completes.
 
 Trusted applications can supply `parts[].scope`, `parts[].shareKey`,
 `focusRequestIds` and `inactiveRequestIds` through `receiveRequest`.

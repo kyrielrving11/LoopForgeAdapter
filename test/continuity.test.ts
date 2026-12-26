@@ -64,27 +64,40 @@ test("unadmitted, failed, mismatched or late results cannot establish continuity
   assert.equal(other.takeRetainedPrompt(), undefined);
 });
 
-test("only controlled tools/call for loopforge_next carries private evidence outside arguments", async () => {
+test("only an active peer with negotiated continuation receives private evidence on loopforge_next", async () => {
   const program = `
     require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
       const { method, id, params } = JSON.parse(line);
       if (id === undefined) return;
       const result = method === "initialize"
-        ? { capabilities: {experimental: {"loopforge/context": {confirmation:"host_control_v1"}}} }
+        ? { capabilities: {experimental: {"loopforge/context": {
+            confirmation:"host_control_v1", continuation:process.argv[1]
+          }}} }
+        : method === "loopforge/host"
+        ? { control: { phase: params.action === "release" ? "released" : "active",
+            generation: 1, instance: { instanceId: "live" } } }
         : { content: [], observed: params.retainedPrompt ?? null, args: params.arguments };
       console.log(JSON.stringify({ jsonrpc:"2.0", id, result }));
     });
   `;
-  for (const controlled of [false, true]) {
-    const client = new StdioMcpClient({ command: process.execPath, args: ["-e", program] });
+  for (const mode of ["plain", "unknown", "native_receipt_v1"]) {
+    const client = new StdioMcpClient({ command: process.execPath, args: ["-e", program, mode] });
+    const check = async (name: string, expected: string | null) => {
+      const args = { retainedPrompt: "model-input" };
+      assert.deepEqual(await client.callTool(name, args, digest), { content: [], observed: expected, args });
+    };
     try {
-      if (controlled) await client.enableHosting();
-      for (const name of ["loopforge_next", "loopforge_status", "loopforge_dream"]) {
-        const args = { retainedPrompt: "model-input" };
-        assert.deepEqual(await client.callTool(name, args, digest), {
-          content: [], observed: controlled && name === "loopforge_next" ? digest : null, args,
-        });
-      }
+      if (mode !== "plain") await client.enableHosting();
+      await check("loopforge_next", null);
+      if (mode === "plain") continue;
+      await client.hostRequest({ action: "inspect" });
+      await check("loopforge_next", null);
+      await client.hostRequest({ action: "activate" });
+      await check("loopforge_next", mode === "native_receipt_v1" ? digest : null);
+      await check("loopforge_status", null);
+      await check("loopforge_dream", null);
+      await client.hostRequest({ action: "release" });
+      await check("loopforge_next", null);
     } finally { await client.close(); }
   }
 });

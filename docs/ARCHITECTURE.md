@@ -132,6 +132,10 @@ behavior; the adapter does not copy or replay their transcripts.
 Each native compact event checks the active supervisor, native session,
 workspace and live handle. The adapter reads `current` on one visible branch
 and snapshot, checks complete coverage and verifies handle and owner again.
+The assembled round, attempt and `work.deliveryRef` must match both live
+handle reads, including the canonical `workDeliveryRef` when a shorter
+prompt was last sent. A queued input invalidates a recovery in progress
+before the core can rotate its handle. The next read uses the revised work.
 A changed version, unsupported view or missing fragment stops recovery.
 An effect-only Dream updates the expected handle. No restore body is cached.
 

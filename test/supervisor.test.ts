@@ -540,13 +540,17 @@ for (const mode of ["held", "changed", "paused", "mismatch", "retired"] as const
       { type: "text", text }, json({ contextMode: "fresh_invocation", contextReason: "first_round", submissionHandle }),
     ] });
     const receipt = { content: [json({ dream: { delivery: "effect", applied: true }, submissionHandle: current })] };
+    const version = { round: 1, attempt: 1 };
+    const pointer = { view: "handle", ...version, workDeliveryRef: "a".repeat(64) };
     const loopforge = new FakeLoopForge([
       held("old", original), receipt,
-      { content: [json({ status: mode === "paused" ? "paused" : "running", submissionHandle: mode === "changed" ? original : current })] },
+      { content: [json({ ...pointer, status: mode === "paused" ? "paused" : "running", submissionHandle: mode === "changed" ? original : current })] },
       { content: [json({ view: "current", version: 3, purpose: "restore", event: "read", scope: "visible_branch",
         snapshotRef: "s", branchId: "b", gaps: [], coverage: "complete", items: [{ heldId: "h", status: "running",
-          work: { acceptance: {}, deliveryRef: "r", memory: "recompiled", read: ["inputs"] }, observations: [] }] })] },
-      { content: [json({ status: "running", submissionHandle: mode === "mismatch" ? original : current })] },
+          ...version, active: [], retired: [], unresolved: [], observations: [],
+          work: { acceptance: { task: "hold", hard_constraints: [], success_criteria: [] },
+            deliveryRef: pointer.workDeliveryRef, memory: "recompiled", read: ["inputs"] } }] })] },
+      { content: [json({ ...pointer, status: "running", submissionHandle: mode === "mismatch" ? original : current })] },
     ]);
     const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
     try {

@@ -374,6 +374,32 @@ for (const outcome of ["accepted", "refused", "unknown"] as const) test(
     } finally { await close(); }
   });
 
+test("a withdrawal queued during a compact read prevents release of the superseded work", options, async () => {
+  const { host, loopId, supervisor, core, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Recheck the permission after compaction." });
+    await supervisor.receiveRequest(order, 1);
+    const read = core.callTool.bind(core);
+    let revision: Promise<unknown> | undefined;
+    core.callTool = async (name, args, receipt) => {
+      const result = await read(name, args, receipt);
+      if (!revision && name === "loopforge_status" && args.view === "current") {
+        revision = supervisor.receiveRequest(withdrawal, 2);
+        void revision.catch(() => undefined);
+      }
+      return result;
+    };
+    const stale = host.compact!;
+    await assert.rejects(stale(), /pending input/i);
+    assert.ok(revision);
+    await revision;
+    await assert.rejects(stale(), /inactive invocation/i);
+    const current = await host.compact!();
+    assert.ok(current.includes(revoke) && !current.includes(permission));
+    assert.equal(await host.compact!(), current);
+  } finally { await close(); }
+});
+
 test("B6 queued withdrawal wins before dispatch of an otherwise valid completion", options, async () => {
   const { project, loopId, supervisor, core, act, close } = setup();
   try {
@@ -443,8 +469,12 @@ test("a request reservation follows the same active scope as a request opening",
     await supervisor.receiveRequest({ ...withdrawal, sourceKey: key("U19"),
       relation: { kind: "withdraw", target: order.sourceKey, range: { partIds: ["local"] } } }, 3);
     await assert.rejects(act("defer_restart", { operation: "reserve" }), /No confirmed request/);
-    await supervisor.receiveRequest({ ...order, sourceKey: key("U20"), requestId: "job-2" }, 4);
-    await supervisor.receiveRequest({ ...trace, requestId: "other" }, 5);
+    const stale = await supervisor.receiveRequest(trace, 4);
+    assert.equal(stale.disposition, "in_place");
+    assert.ok(stale.work.prompt.includes("Unresolved operator input"));
+    await assert.rejects(act("defer_restart", { operation: "reserve" }), /No confirmed request/);
+    await supervisor.receiveRequest({ ...order, sourceKey: key("U20"), requestId: "job-2" }, 5);
+    await supervisor.receiveRequest({ ...trace, sourceKey: key("foreign"), requestId: "other" }, 6);
     await assert.rejects(act("defer_restart", { operation: "reserve" }), /No confirmed request/);
   } finally { await close(); }
 });
