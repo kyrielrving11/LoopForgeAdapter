@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ClaudeHookInput } from "./claude-lifecycle.js";
 
-interface Execution { name: string; admission?: string }
+interface Execution { name: string; admission?: string; awaitingResult?: boolean }
 
 const TERMINAL_BACKGROUND_STATES = new Set([
   "completed", "complete", "succeeded", "success", "failed", "error", "stopped",
@@ -17,7 +17,21 @@ export class ClaudeExecutionBoundary {
   private readonly backgroundTasks = new Set<string>();
   private submitting = false;
   private uncontained = false;
+  private retained: string | undefined;
   constructor(private readonly bridgeName: string) {}
+
+  submitted(hash: string): void { this.retained = hash; }
+
+  takeRetainedPrompt(): string | undefined {
+    const digest = this.retained;
+    this.retained = undefined;
+    return digest;
+  }
+
+  invalidateContext(): void {
+    this.retained = undefined;
+    for (const tool of this.tools.values()) tool.awaitingResult = false;
+  }
 
   pendingToolIds(except: string): string[] {
     return [...this.tools.keys()].filter(id => id !== except);
@@ -56,6 +70,10 @@ export class ClaudeExecutionBoundary {
         this.agents.add(event.launchedAgentId);
       } else this.observeBackgroundTask(event);
       const execution = event.tool_use_id ? this.tools.get(event.tool_use_id) : undefined;
+      if (execution?.awaitingResult) {
+        this.retained = event.hook_event_name === "PostToolUse" && !event.agent_id &&
+          event.tool_name === execution.name ? event.resultDigest : undefined;
+      }
       if (execution?.admission) this.admissions.delete(execution.admission);
       if (event.tool_use_id) this.tools.delete(event.tool_use_id);
     }
@@ -95,6 +113,7 @@ export class ClaudeExecutionBoundary {
       throw new Error(this.submissionBlockers());
     }
     this.admissions.delete(admission!);
+    if (name === "loopforge_next") execution.awaitingResult = true;
     if (boundary) this.submitting = true;
     return () => { this.submitting = false; };
   }

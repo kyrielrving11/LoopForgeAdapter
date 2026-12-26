@@ -268,6 +268,49 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 });
 
+test("controlled delivery fences receipts across compaction even when diagnostics are disabled", async () => {
+  const workspace = mkdtempSync(path.join(os.tmpdir(), "lf-live-"));
+  const prompt = "full controlled prompt";
+  let endpoint!: ClaudeHookEndpoint;
+  const event = (hook_event_name: string, rest: Partial<ClaudeHookInput> = {}) =>
+    callClaudeLifecycleHook(endpoint, { hook_event_name, session_id: "live", cwd: workspace, ...rest });
+  const pty = new HookPty(() => {});
+  const driver = new ClaudeCodeDriver({
+    executable: "claude.exe", platform: "win32", bridgeServerName: "lf", lifecycleTimeoutMs: 3000,
+    ptyFactory: (_file, args, options) => {
+      const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8"));
+      assert.ok(settings.hooks.PostCompact);
+      endpoint = { address: options.env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: options.env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
+      setImmediate(() => { void event("SessionStart", { source: "startup" })
+        .then(() => event("UserPromptSubmit", { promptHash: claudePromptHash(prompt) })); });
+      return pty;
+    }, stopProcessTree: async () => pty.kill(),
+  });
+  let invocation: Awaited<ReturnType<typeof driver.startInvocation>> | undefined;
+  try {
+    invocation = await driver.startInvocation({ workspace, prompt, metadata: { contextMode: "fresh_invocation", contextReason: "test" },
+      onDelivered: async () => { await event("PostCompact"); } });
+    assert.equal(invocation.takeRetainedPrompt!(), undefined);
+    driver.updatePrompt(invocation, async () => prompt);
+    for (const id of ["late", "valid", "before-restore"]) {
+      const tool = { tool_name: "mcp__lf__loopforge_next", tool_use_id: id };
+      const admission = (await event("PreToolUse", tool)).adapterAdmission as string;
+      driver.beginToolCall(invocation, "loopforge_next", admission)();
+      if (id === "late") await event("PostCompact");
+      const resultDigest = claudePromptHash(id);
+      await event("PostToolUse", { ...tool, resultDigest });
+      if (id === "before-restore") {
+        const response = await event("SessionStart", { source: "compact" });
+        assert.ok(JSON.stringify(response).includes(prompt));
+      }
+      assert.equal(invocation.takeRetainedPrompt!(), id === "valid" ? resultDigest : undefined);
+    }
+  } finally {
+    if (invocation) await driver.stopInvocation(invocation, "terminal");
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test("compact SessionStart restores the current prompt and never replays pre-Dream text on refresh failure", async () => {
   const workspace = mkdtempSync(path.join(os.tmpdir(), "loopforge-compact-recovery-"));
   let endpoint!: ClaudeHookEndpoint;

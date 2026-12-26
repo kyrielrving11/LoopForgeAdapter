@@ -96,8 +96,9 @@ export class StdioMcpClient implements LoopForgeMcpClient {
     return result.tools as McpToolDefinition[];
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  async callTool(name: string, args: Record<string, unknown>, retainedPrompt?: string): Promise<McpToolResult> {
     const result = await this.request("tools/call", { name, arguments: args,
+      ...(this.channel && name === "loopforge_next" && retainedPrompt ? { retainedPrompt } : {}),
       ...(this.channel ? { channel: this.channel, generation: this.generation, instanceId: this.instanceId } : {}) });
     return result as McpToolResult;
   }

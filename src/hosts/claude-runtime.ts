@@ -21,7 +21,8 @@ class ClaudeInvocation implements InvocationHandle {
   private ended: TurnEnd | undefined;
   private pendingStop: TurnEnd["reason"] | undefined;
   private compactSequence = 0;
-  constructor(readonly sessionId: string, readonly pid: number, private readonly input: (data: string) => void) {}
+  constructor(readonly sessionId: string, readonly pid: number, private readonly input: (data: string) => void,
+    readonly takeRetainedPrompt: () => string | undefined) {}
   write(data: string): void {
     if (this.closed || this.suspended) throw new Error("Claude invocation has ended or is changing");
     this.input(data);
@@ -85,6 +86,7 @@ interface ExpectedSession {
 
 interface ExpectedPromptDelivery {
   confirming?: boolean;
+  interrupted?: boolean;
   onDelivered: InvocationInput["onDelivered"];
   hash: string;
   arm(): void;
@@ -205,7 +207,7 @@ export class ClaudeRuntime {
         SubagentStart: [{ hooks: [hook] }], SubagentStop: [{ hooks: [hook] }],
         Stop: [{ hooks: [hook] }], StopFailure: [{ hooks: [hook] }],
         TaskCompleted: [{ hooks: [hook] }],
-        ...(this.options.observeCompaction ? {
+        ...(input.onDelivered || this.options.observeCompaction ? {
           PostCompact: [{ hooks: [{ type: "command", command, timeout: 10 }] }],
         } : {}),
       } }), { mode: 0o600 });
@@ -374,6 +376,15 @@ export class ClaudeRuntime {
   private async hook(event: ClaudeHookInput): Promise<Record<string, unknown>> {
     const expected = this.expected;
     const correctWorkspace = path.resolve(event.cwd) === this.workspace;
+    // Fence even late PostToolUse events before the first asynchronous
+    // recovery read. A prepared compact response is never a receipt.
+    if (!event.agent_id && this.active && event.session_id === this.active.sessionId &&
+        (event.hook_event_name === "PostCompact" ||
+          (event.hook_event_name === "SessionStart" && event.source === "compact") ||
+          event.hook_event_name === "UserPromptSubmit")) {
+      this.execution?.invalidateContext();
+      if (this.delivery?.confirming) this.delivery.interrupted = true;
+    }
     if (event.hook_event_name === "PostCompact") {
       if (this.options.observeCompaction && !expected && !this.delivery && !this.retiring && !this.exited &&
           !event.agent_id && this.active && event.session_id === this.active.sessionId) {
@@ -420,10 +431,12 @@ export class ClaudeRuntime {
           (expected.source === "resume" && event.session_id === this.resumeSessionId) ||
           (expected.source === "clear" && expected.ended && event.session_id !== expected.previousSessionId));
       if (!valid || !this.terminal) return { continue: false, stopReason: "Unexpected Claude session boundary" };
-      const invocation = new ClaudeInvocation(event.session_id, this.terminal.pid, (data) => this.terminal!.write(data));
+      const execution = new ClaudeExecutionBoundary(this.options.bridgeServerName);
+      const invocation = new ClaudeInvocation(event.session_id, this.terminal.pid, (data) => this.terminal!.write(data),
+        () => execution.takeRetainedPrompt());
       this.handles.add(invocation);
       this.active = invocation;
-      this.execution = new ClaudeExecutionBoundary(this.options.bridgeServerName);
+      this.execution = execution;
       this.expected = undefined;
       this.delivery!.arm();
       invocation.push({ type: "started", pid: invocation.pid, sessionId: invocation.sessionId,
@@ -447,7 +460,7 @@ export class ClaudeRuntime {
           return { decision: "block", reason: "LoopForge prompt delivery did not match; no action was authorized" };
         }
         const delivery = this.delivery;
-        if (delivery.confirming || !this.active || !correctWorkspace)
+        if (delivery.confirming || event.agent_id || !this.active || !correctWorkspace)
           return { decision: "block", reason: "Inactive or duplicate delivery" };
         delivery.confirming = true;
         try {
@@ -458,6 +471,7 @@ export class ClaudeRuntime {
           delivery.reject(error instanceof Error ? error : new Error("Host activation failed"));
           return { decision: "block", reason: "LoopForge did not confirm this execution generation" };
         }
+        if (delivery.onDelivered && !delivery.interrupted) this.execution!.submitted(delivery.hash);
         this.delivery = undefined;
         delivery.resolve();
         return {};

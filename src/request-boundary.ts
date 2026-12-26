@@ -5,7 +5,11 @@ export type TrustedRequest = {
   requestId: string;
   sourceKey: Key;
   original: string;
-  parts?: { id: string; start: number; end: number }[];
+  /** Only the issuer can declare display scope and shared template roles. */
+  parts?: { id: string; start: number; end: number;
+    scope?: "persistent" | "request" | "reference"; shareKey?: string }[];
+  focusRequestIds?: string[];
+  inactiveRequestIds?: string[];
   relation: { kind: "new" | "unspecified" } | { kind: "supplement"; target: Key }
     | { kind: "replace" | "withdraw"; target: Key; range: { whole: true } | { partIds: string[] } };
 };

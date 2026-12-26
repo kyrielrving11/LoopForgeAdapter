@@ -15,7 +15,7 @@ export interface LoopForgeMcpClient {
   hostRequest?(args: Record<string, unknown>): Promise<Record<string, unknown>>;
   getInstructions?(): string | undefined;
   listTools(): Promise<McpToolDefinition[]>;
-  callTool(name: string, args: Record<string, unknown>): Promise<McpToolResult>;
+  callTool(name: string, args: Record<string, unknown>, retainedPrompt?: string): Promise<McpToolResult>;
 }
 
 export type Handle = { sessionId: string; roundId: string; transactionId: string };
@@ -75,11 +75,11 @@ export class LoopForgeMcpBridge {
     return reply?.ok === true && reply.sessionId === sessionId && reply.status === "paused";
   }
 
-  async callAgentTool(name: string, args: Record<string, unknown>): Promise<BridgeCallResult> {
+  async callAgentTool(name: string, args: Record<string, unknown>, retainedPrompt?: string): Promise<BridgeCallResult> {
     if (isSupervisorOwnedTool(name)) {
       throw new Error(`Supervisor-owned LoopForge tool cannot be called by the Agent: ${name}`);
     }
-    const result = await this.client.callTool(name, args);
+    const result = await this.client.callTool(name, args, retainedPrompt);
     const canRedeliver = name === "loopforge_dream" || name === "loopforge_next" ||
       (name === "loopforge_operator_assist" && args.operation === "respond");
     if (!canRedeliver) return { kind: "forward", result };

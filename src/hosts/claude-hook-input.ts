@@ -1,12 +1,12 @@
 import type { ClaudeHookInput } from "./claude-lifecycle.js";
-import { claudeSubmittedPromptHash } from "./claude-lifecycle.js";
+import { claudePromptHash, claudeSubmittedPromptHash } from "./claude-lifecycle.js";
 
 export interface ClaudeRawHookInput extends ClaudeHookInput {
   transcript_path?: unknown;
   prompt?: unknown;
   trigger?: unknown;
   tool_input?: Record<string, unknown>;
-  tool_response?: Record<string, unknown>;
+  tool_response?: Record<string, unknown> | unknown[];
   task_id?: unknown;
   taskId?: unknown;
 }
@@ -26,6 +26,18 @@ function taskState(value: unknown): string | undefined {
   return TASK_STATES.has(normalized) ? normalized : undefined;
 }
 
+/** Accept only the two original MCP blocks. A preview, joined text or a
+ * successful tool exit cannot attest to the prompt and its live handle. */
+function nativeResult(raw: ClaudeRawHookInput) {
+  if (raw.hook_event_name !== "PostToolUse" || raw.agent_id ||
+      typeof raw.tool_name !== "string" || !raw.tool_name.endsWith("__loopforge_next")) return;
+  const result = raw.tool_response;
+  const blocks = Array.isArray(result) ? result : !result?.isError && result?.content;
+  if (!Array.isArray(blocks) || blocks.length !== 2 ||
+      !blocks.every(b => b?.type === "text" && typeof b.text === "string" && b.text.length)) return;
+  return claudePromptHash(JSON.stringify([blocks[0].text, blocks[1].text]));
+}
+
 /** Forward lifecycle identity and state only; never forward tool inputs or outputs. */
 export function normalizeClaudeHookInput(raw: ClaudeRawHookInput): ClaudeHookInput {
   if (raw.hook_event_name === "PostCompact") return {
@@ -33,7 +45,8 @@ export function normalizeClaudeHookInput(raw: ClaudeRawHookInput): ClaudeHookInp
     ...(raw.agent_id === undefined ? {} : { agent_id: raw.agent_id }),
     compactTrigger: raw.trigger === "auto" || raw.trigger === "manual" ? raw.trigger : "unknown",
   };
-  const response = raw.tool_response;
+  const response = Array.isArray(raw.tool_response) ? undefined : raw.tool_response;
+  const resultDigest = nativeResult(raw);
   const isTaskControl = raw.tool_name === "TaskOutput" || raw.tool_name === "TaskStop";
   const taskId = stringValue(
     raw.backgroundTaskId,
@@ -67,6 +80,7 @@ export function normalizeClaudeHookInput(raw: ClaudeRawHookInput): ClaudeHookInp
     ...(raw.reason === undefined ? {} : { reason: raw.reason }),
     ...(raw.tool_name === undefined ? {} : { tool_name: raw.tool_name }),
     ...(raw.tool_use_id === undefined ? {} : { tool_use_id: raw.tool_use_id }),
+    ...(resultDigest ? { resultDigest } : {}),
     ...(raw.agent_id === undefined ? {} : { agent_id: raw.agent_id }),
     ...(raw.hook_event_name === "UserPromptSubmit" && typeof raw.prompt === "string"
       ? { promptHash: claudeSubmittedPromptHash(raw.prompt) } : {}),

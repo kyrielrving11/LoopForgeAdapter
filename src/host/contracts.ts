@@ -69,6 +69,9 @@ export interface InvocationHandle extends AsyncIterable<HostEvent> {
   readonly invocationId: string;
   readonly sessionId: string;
   readonly pid: number;
+  /** One-use digest observed at a native delivery boundary since the last
+   * context loss. Absent on hosts without this capability. */
+  takeRetainedPrompt?(): string | undefined;
   /** Recheck an asynchronously consumed Stop against any newer host work. */
   isCurrentTurnEnd?(event: TurnEnd): boolean;
   write(data: string): void;

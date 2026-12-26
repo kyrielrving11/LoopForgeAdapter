@@ -185,7 +185,8 @@ export class LoopForgeSupervisor {
       return { kind: "deliver", invocationId: current.invocationId, result: { content: [{ type: "text",
         text: JSON.stringify({ ok: true, operation: args.operation, lifetime: "supervisor session" }) }] } };
     }
-    const decision = await this.bridge.callAgentTool(name, args);
+    const retained = this.handoff && name === "loopforge_next" ? current.takeRetainedPrompt?.() : undefined;
+    const decision = await this.bridge.callAgentTool(name, args, retained);
     if (name === "loopforge_operator_assist" && this.handoff && this.requests) {
       let revised: McpToolResult | undefined;
       try { revised = await this.handoff.assistanceResult(args, decision); }

@@ -15,6 +15,8 @@ export interface ClaudeHookInput {
   agent_id?: string;
   /** Exact UTF-8 UserPromptSubmit digest; never the prompt or LoopForge promptHash. */
   promptHash?: string;
+  /** Native PostToolUse observed both exact MCP text blocks. */
+  resultDigest?: string;
   /** Execution-control signal only, never an input/output payload. */
   background?: boolean;
   /** Host task identity for tracking asynchronous execution ownership. */
