@@ -40,16 +40,18 @@ test("Windows preflight matches the installed node-pty escaping at the CreatePro
 
 const longPrompt = "## 工作目标\n" + '记录 🚀 "路径" C:\\a b\\\n'.repeat(6_000);
 
-for (const source of ["startup", "resume"] as const) test(`long Windows ${source} waits for the bridge, pastes once and requires an exact receipt`, async () => {
+for (const [platform, source] of [["win32", "startup"], ["win32", "resume"], ["linux", "startup"], ["linux", "resume"]] as const)
+test(`${platform} ${source} waits for the bridge, pastes once and requires an exact receipt`, async () => {
   const workspace = mkdtempSync(path.join(os.tmpdir(), "loopforge-long-start-"));
   // The resume example exceeds the limit only after argument escaping.
-  const prompt = source === "startup" ? longPrompt : 'x"'.repeat(12_000) + "\n";
+  const prompt = platform === "linux" ? "short process selector test" :
+    source === "startup" ? longPrompt : 'x"'.repeat(12_000) + "\n";
   let notifySpawn!: (args: Parameters<PtyFactory>) => void;
   const spawned = new Promise<Parameters<PtyFactory>>((resolve) => { notifySpawn = resolve; });
   let submitted!: () => void;
   const enter = new Promise<void>((resolve) => { submitted = resolve; });
   const pty = new HookPty((data) => { if (data === "\r") submitted(); });
-  const driver = new ClaudeCodeDriver({ executable: "claude.exe", platform: "win32", lifecycleTimeoutMs: 2000,
+  const driver = new ClaudeCodeDriver({ executable: "claude.exe", platform, omitPromptFromArgs: platform === "linux", lifecycleTimeoutMs: 2000,
     ptyFactory: (...args) => { notifySpawn(args); return pty; }, stopProcessTree: async () => pty.kill() });
   const sessionId = "native-1";
   const started = driver.startInvocation({

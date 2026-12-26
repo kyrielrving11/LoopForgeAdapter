@@ -332,7 +332,7 @@ function printResult(result: { content?: Array<{ text?: string }> }): void {
   }
 }
 
-export async function run(argv = process.argv.slice(2)): Promise<number> {
+export async function run(argv = process.argv.slice(2), stage?: import("./stage.js").Stage): Promise<number> {
   const parsed = parseCli(argv);
   if (parsed === "help") {
     process.stdout.write(HELP);
@@ -343,7 +343,9 @@ export async function run(argv = process.argv.slice(2)): Promise<number> {
   let terminal = false;
   const loopforge = loopforgeClient(parsed);
   const supervisor = new LoopForgeSupervisor({
+    ...(stage ? { stage } : {}),
     host: new ClaudeCodeDriver({ reuseProcess: parsed.claudeRuntime === "reuse",
+      omitPromptFromArgs: process.env.LOOPFORGE_EXPERIMENT_TERMINAL_INPUT === "1",
       capabilityFiles: parsed.capabilityFiles, observeCompaction: Boolean(log) }),
     loopforge,
     workspace: parsed.workspace,
@@ -386,7 +388,7 @@ export async function run(argv = process.argv.slice(2)): Promise<number> {
   try {
     const input = parsed.command === "start"
       ? parsed.input
-      : { ...parsed.input, invocationLost: parsed.input.invocationLost ?? (parsed.claudeSessionId === undefined) };
+      : { ...parsed.input, invocationLost: parsed.input.invocationLost ?? (!stage && parsed.claudeSessionId === undefined) };
     const invocation = parsed.command === "start"
       ? await supervisor.start(input)
       : await supervisor.resume(input);
@@ -406,7 +408,7 @@ export async function run(argv = process.argv.slice(2)): Promise<number> {
     clearTimeout(timer);
     if (interrupt) return await interrupt;
     if (supervisor.activeInvocation) await pause(1, "host_exit");
-    return terminal ? 0 : exitCode ?? 1;
+    return terminal || supervisor.stageYielded ? 0 : exitCode ?? 1;
   } finally {
     clearTimeout(timer);
     process.removeListener("SIGINT", onInterrupt);

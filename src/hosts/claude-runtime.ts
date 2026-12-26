@@ -102,6 +102,7 @@ interface ClaudeRuntimeOptions {
   stopProcessTree: StopProcessTree;
   timeoutMs: number;
   observeCompaction: boolean;
+  omitPromptFromArgs: boolean;
   mcpConfigPath: string | undefined;
   bridgeServerName: string;
   capabilityFiles: readonly string[];
@@ -225,8 +226,8 @@ export class ClaudeRuntime {
       const skills = exposeClaudeSkills(this.directory, this.workspace, isolation.env, isolation.pluginIds);
       for (const skillPlugin of skills) args.push(`--plugin-dir=${skillPlugin}`);
       if (this.options.mcpConfigPath) args.push(`--mcp-config=${this.options.mcpConfigPath}`);
-      const paste = this.options.platform === "win32" &&
-        windowsPtyNeedsPaste(this.options.executable, args, input.prompt);
+      const paste = this.options.omitPromptFromArgs || (this.options.platform === "win32" &&
+        windowsPtyNeedsPaste(this.options.executable, args, input.prompt));
       if (!paste) args.push(input.prompt);
       this.terminal = this.options.ptyFactory(this.options.executable, args, {
         name: "xterm-256color", cols: 120, rows: 40, cwd: this.workspace,
@@ -242,8 +243,7 @@ export class ClaudeRuntime {
         this.exitResolve();
       });
       const invocation = await ready;
-      // For a long Windows command, the host starts without a prompt. Session
-      // identity and the bridge tool list must be confirmed before any input.
+      // Confirm session identity and bridge tools before any terminal input.
       if (paste) await this.pastePrompt(input.prompt);
       await delivered;
       return invocation;

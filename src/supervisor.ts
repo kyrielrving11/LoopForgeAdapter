@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { acceptsStageSubmission, stageContract, validateStage, type Stage } from "./stage.js";
 import { Handoff, type Incoming, type Work } from "./mcp/handoff.js";
 import { restoreCurrent } from "./mcp/restore.js";
 import { RequestBoundary, type AnswerReceipt, type TrustedRequest } from "./request-boundary.js";
@@ -7,7 +8,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason, TurnEnd } from "./host/contracts.js";
 import { contextReason, label, ToolObserver, type ToolAudit } from "./tool-audit.js";
-import { LoopForgeMcpBridge, type BridgeCallResult, type LoopForgeMcpClient } from "./mcp/bridge.js";
+import { LoopForgeMcpBridge, singleObject, type BridgeCallResult, type LoopForgeMcpClient } from "./mcp/bridge.js";
 import { BridgeControlServer, type BridgeControlRequest, type BridgeControlResponse, type BridgeToolDecision } from "./mcp/control.js";
 import { classifyLoopForgePromptResult, type McpToolResult } from "./mcp/loopforge-result.js";
 
@@ -29,11 +30,14 @@ export class AutomaticBoundaryUnavailableError extends Error {
 }
 
 export type AgentToolResult =
+  | { kind: "stage_yield"; previousInvocationId: string; result: McpToolResult }
   | { kind: "deliver"; invocationId: string; result: McpToolResult }
   | { kind: "handoff"; previousInvocationId: string; replacementInvocationId: string; result: McpToolResult }
   | { kind: "terminal"; previousInvocationId: string; result: McpToolResult };
 
 export interface SupervisorOptions {
+  /** A staged runner stops between requests without ending the durable loop. */
+  stage?: Stage;
   /** Trusted embedding only. CLI input and model reports are not receipts. */
   trustedRequests?: boolean;
   host: HostDriver;
@@ -77,6 +81,9 @@ export type SupervisorAuditEvent = (ToolAudit | {
  * prompt facts; the host remains authoritative for the Agent process.
  */
 export class LoopForgeSupervisor {
+  private readonly stage: Stage | undefined;
+  private yielded = false;
+  get stageYielded(): boolean { return this.yielded; }
   private handoff: Handoff | undefined;
   private retirementUnconfirmed = false;
   private requests: RequestBoundary | undefined;
@@ -102,6 +109,7 @@ export class LoopForgeSupervisor {
   private capabilities: HostCapabilities | undefined;
 
   constructor(options: SupervisorOptions) {
+    this.stage = options.stage && Object.freeze({ ...options.stage });
     this.host = options.host;
     this.trustedRequests = options.trustedRequests === true;
     this.loopforge = options.loopforge;
@@ -173,6 +181,11 @@ export class LoopForgeSupervisor {
       // advance the handle before dispatching a mutation to the core.
       if (this.handoff.hasQueuedInput && name !== "loopforge_status" && name !== "loopforge_replay")
         throw new Error("Pending input. Read current work and the live handle before retrying.");
+    }
+    if (this.stage && (name === "loopforge_restart_held" ||
+        (name === "loopforge_next" && !acceptsStageSubmission(this.stage, args.evaluation)))) {
+      return { kind: "deliver", invocationId: current.invocationId,
+        result: { isError: true, content: [{ type: "text", text: stageContract(this.stage) }] } };
     }
     if (name === "loopforge_restart_held" || name === "loopforge_defer_restart") {
       const deferred = name === "loopforge_defer_restart";
@@ -253,6 +266,13 @@ export class LoopForgeSupervisor {
       if (this.retirementUnconfirmed) throw new Error("Unconfirmed retirement. Reconcile the host before resuming.");
       if (this.active) throw new Error("A LoopForge invocation is already active");
       await this.ensureAutomaticCapabilities();
+      if (this.stage) {
+        validateStage(this.stage, tool === "loopforge_start");
+        if (this.yielded || this.trustedRequests || !this.capabilities?.controlledHandoff ||
+            this.resumeSessionId || args.invocationLost || args.currentUserInstruction !== undefined ||
+            (tool === "loopforge_start" && args.task !== this.stage.original))
+          throw new Error("Stage requires isolated controlled delivery");
+      }
       if (tool === "loopforge_start" && this.resumeSessionId !== undefined) {
         throw new Error("A Claude session ID can only be resumed with loopforge_resume");
       }
@@ -305,9 +325,19 @@ export class LoopForgeSupervisor {
           if (!loopId) throw new Error("Missing LoopForge identity");
           if (tool === "loopforge_start") this.handoff = new Handoff(this.loopforge, loopId);
           if (this.trustedRequests) this.requests = new RequestBoundary();
-          const prepared = await this.handoff!.prepare(classification.metadata.submissionHandle,
+          if (this.stage && (!fresh || classification.metadata.round !== this.stage.index))
+            throw new Error("Wrong held round for staged delivery");
+          let prepared = await this.handoff!.prepare(classification.metadata.submissionHandle,
             tool === "loopforge_start" ? "start" : invocationLost ? "lost" :
               classification.metadata.contextReason === "recovery_redo" ? "redo" : fresh ? "successor" : "resume");
+          if (this.stage && tool === "loopforge_resume") {
+            const id = `stage-${this.stage.index}`;
+            const input = await this.handoff!.receive({
+              sourceKey: { source: "stage-runner", messageId: id, revision: "1" },
+              requestId: id, relation: { kind: "new" }, original: this.stage.original,
+            });
+            prepared = await this.handoff!.prepare(input.submissionHandle, "successor");
+          }
           invocation = await this.install(prepared, undefined, this.resumeSessionId);
           this.auditPrompt(tool, prepared.metadata, prepared.prompt, invocationLost);
         } else {
@@ -504,7 +534,8 @@ export class LoopForgeSupervisor {
     control: { endpoint: { address: string; token: string }; server: BridgeControlServer },
     resumeSessionId?: string,
   ): InvocationInput {
-    const instructions = this.loopforge.getInstructions?.();
+    const base = this.loopforge.getInstructions?.();
+    const instructions = this.stage ? [base, stageContract(this.stage)].filter(Boolean).join("\n") : base;
     return {
       prompt,
       metadata,
@@ -574,6 +605,23 @@ export class LoopForgeSupervisor {
           const cause = metadata.contextReason === "recovery_redo" ? "redo" : "successor";
           if (cause === "redo") this.requests?.resetScope();
           this.handoff.track(metadata.submissionHandle);
+          if (this.stage) {
+            if (cause !== "successor" || metadata.round !== this.stage.index + 1 ||
+                this.stage.index >= this.stage.count || !metadata.submission_receipt)
+              throw new Error("Unconfirmed staged successor");
+            await this.retire(current, "fresh_invocation");
+            // Container PID namespaces can reuse the old owner's PID. Give
+            // back the durable lease explicitly before exiting this process.
+            const submissionHandle = this.handoff.held;
+            const receipt = singleObject(await this.loopforge.callTool("loopforge_pause", {
+              sessionId: submissionHandle.sessionId, submissionHandle,
+            }));
+            if (receipt?.ok !== true || receipt.status !== "paused" ||
+                receipt.sessionId !== submissionHandle.sessionId)
+              throw new Error("Unconfirmed staged pause");
+            this.yielded = true;
+            return { kind: "stage_yield", previousInvocationId: current.invocationId, result: decision.result };
+          }
           return this.restart(current, cause, decision.result);
         }
         if (this.host.replaceInvocation && this.activeControl && this.activeControlEndpoint) {
@@ -698,7 +746,7 @@ export class LoopForgeSupervisor {
       const schema = tools.find(t => t.name === "loopforge_next")?.inputSchema as
         { properties?: { submissionHandle?: unknown } } | undefined;
       const submissionHandle = schema?.properties?.submissionHandle;
-      if (this.handoff && submissionHandle) {
+      if (this.handoff && submissionHandle && !this.stage) {
         tools.push({ name: "loopforge_restart_held",
           description: "Open a clean conversation now for this same held work. No submission, retry or new round.",
           inputSchema: { type: "object", properties: { submissionHandle }, required: ["submissionHandle"], additionalProperties: false } });
@@ -720,6 +768,7 @@ export class LoopForgeSupervisor {
   private controlDecision(decision: AgentToolResult): BridgeToolDecision {
     switch (decision.kind) {
       case "deliver": return { kind: "deliver", result: decision.result };
+      case "stage_yield":
       case "handoff": return { kind: "handoff", result: decision.result };
       case "terminal": return { kind: "terminal", result: decision.result };
     }
