@@ -1,3 +1,4 @@
+import { childEnvironment } from "../child-environment.js";
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -143,9 +144,7 @@ export class StdioMcpClient implements LoopForgeMcpClient {
   }
 
   private async startTransport(): Promise<void> {
-    const env: NodeJS.ProcessEnv = { ...process.env, ...this.options.env };
-    delete env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG;
-    delete env.LOOPFORGE_HOST_CHANNEL;
+    const env = childEnvironment({ ...process.env, ...this.options.env }, "core");
     if (this.channel) env.LOOPFORGE_HOST_CHANNEL = this.channel;
     const spawnOptions = {
       ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }),

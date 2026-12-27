@@ -130,13 +130,12 @@ async function runTrial({ fixtureRoot, fixtureCommit, loopforgeCli, outputDir, i
   const { CLAUDE_CODE_MAX_OUTPUT_TOKENS: _outputLimit, ...inheritedEnv } = process.env;
   const child = spawn(process.execPath, [adapterCli, 'start', '--workspace', workspace,
     '--loopforge-cli', loopforgeCli, '--mcp-config', mcpConfig, '--claude-runtime', mode,
-    '--task', task], {
+    '--lifecycle-log', lifecycleFile, '--task', task], {
     cwd: workspace, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...inheritedEnv,
       NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${preload}`.trim(),
       LOOPFORGE_EXPERIMENT_CLAUDE_ARGS: JSON.stringify(['--tools', 'Read,Write,Edit,Bash,Skill', '--permission-mode', 'dontAsk', '--ax-screen-reader', `--allowedTools=${allowedTools.join(',')}`]),
-      LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG: lifecycleFile,
       ANTHROPIC_BASE_URL: relay.url,
       CLAUDE_CONFIG_DIR: claudeConfig,
       MAX_THINKING_TOKENS: '0',

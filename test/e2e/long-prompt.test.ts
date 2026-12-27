@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -97,6 +98,8 @@ for (const length of [38188, 117846]) test("Windows delivers a " + length + "-un
       const target = realpathSync(root);
       assert.equal(path.dirname(target), parent);
       assert.match(path.basename(target), /^lf-long-prompt-[a-zA-Z0-9]+$/);
-      rmSync(target, { recursive: true, force: true, maxRetries: 3 });
+      // Let Windows release transient file handles after the verified PTY
+      // exit. Persistent cleanup errors still fail the test.
+      await rm(target, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
     }
   });

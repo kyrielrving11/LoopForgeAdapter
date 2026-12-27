@@ -31,13 +31,13 @@ for (const status of cases.filter(value => value !== "SIGTERM" || process.platfo
   const relay = await startAnthropicProbe({ maximumRequests: 2, maximumOutputTokens: 32768,
     inspect(input) { if (input.tools?.length || !JSON.stringify(input.messages).includes("Write the title")) requests++; }, measured() {}, localReply() { return { text: "The native turn ended without a LoopForge submission." }; },
   });
-  const child = spawn(process.execPath, [fileURLToPath(new URL("../../src/cli.js", import.meta.url)), "start", "--workspace", workspace, "--task", "transport-only test",
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../../src/cli.js", import.meta.url)), "start", "--workspace", workspace, "--task", "transport-only test", "--lifecycle-log", lifecycle,
     ...(status === "timeout" ? ["--timeout-seconds", "1"] : []),
     ...(status === 200 ? ["--unattended"] : []),
     "--loopforge-command", process.execPath, "--loopforge-arg", fileURLToPath(new URL("../fixtures/unfinished-loopforge.js", import.meta.url))],
     { cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env,
       CLAUDE_CONFIG_DIR: config, ANTHROPIC_BASE_URL: apiError ? `http://127.0.0.1:${address.port}` : relay.url,
-      LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG: lifecycle,
+      LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG: "ignored",
       ANTHROPIC_AUTH_TOKEN: "local-probe", ANTHROPIC_API_KEY: "", ANTHROPIC_MODEL: "deepseek-flash[1m]",
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: "1024", MAX_THINKING_TOKENS: "0", ENABLE_TOOL_SEARCH: "false",
       // Bound only the local test. Production preserves the user's native retry policy.

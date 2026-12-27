@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { BridgeControlClient } from "../../src/mcp/control.js";
 import { classifyLoopForgeNextResult } from "../../src/mcp/loopforge-result.js";
 import type { TrustedRequest } from "../../src/request-boundary.js";
 import { LoopForgeSupervisor } from "../../src/supervisor.js";
@@ -55,6 +56,132 @@ function setup(onAudit?: (event: Record<string, unknown>) => void) {
   };
   return { project, loopId, host, core, supervisor, read, act, dream, close };
 }
+
+test("a trusted opening and later revisions leave round length and conversation choice to the model", options, async () => {
+  const events: Array<Record<string, unknown>> = [];
+  const { supervisor, host, loopId, core, read, act, close, project } = setup(e => events.push(e));
+  const task = "Review all the material for publication.";
+  try {
+    const first = structuredClone(order);
+    const original = first.original;
+    const pending = supervisor.start({ loopId, task }, first);
+    first.original = "Changed after submission";
+    await pending;
+    const opening = host.starts[0]!;
+    assert.ok(opening.prompt.includes(task) && opening.prompt.includes(requirement));
+    assert.doesNotMatch(opening.bridge!.instructions ?? "", /External request|One work round covers/);
+    const env = opening.bridge!.env;
+    const bridge = new BridgeControlClient({ address: env.LOOPFORGE_ADAPTER_CONTROL_ENDPOINT!,
+      token: env.LOOPFORGE_ADAPTER_CONTROL_TOKEN! });
+    try {
+      const tools = await bridge.listTools();
+      assert.ok(tools.some(t => t.name === "loopforge_restart_held"));
+      assert.ok(tools.some(t => t.name === "loopforge_defer_restart"));
+      const fields = JSON.stringify(tools.find(t => t.name === "loopforge_next")?.inputSchema);
+      for (const key of ["recovery", "currentUserInstruction", "complete", "same_invocation", "fresh_invocation"])
+        assert.ok(fields.includes(key), key);
+    } finally { await bridge.close(); }
+
+    const directory = await read("inputs", { select: "directory" });
+    assert.equal(directory.length, 1);
+    assert.equal(directory[0].origin, "operator");
+    assert.equal((await read("inputs", { select: "read", refs: [directory[0].localRef] }))[0].original, original);
+    assert.equal((await read("inputs", { select: "initial" }))[0].task, task);
+    const prior = await live(core, loopId);
+    const help = await supervisor.handleAgentToolCall("loopforge_status", { view: "help", topic: "memory" });
+    assert.match(JSON.stringify(help.result.content), /watch/);
+    assert.deepEqual(await live(core, loopId), prior);
+    assert.ok(events.some(e => e.view === "help"));
+    assert.doesNotMatch(JSON.stringify(events), /original|topic|publication/);
+
+    assert.equal((await supervisor.receiveRequest(trace, 1)).incoming.status, "stored");
+    assert.equal((await supervisor.receiveRequest(withdrawal, 2)).incoming.status, "stored");
+    assert.equal((await read("inputs", { select: "directory" })).length, 3);
+    assert.deepEqual((await inspect(project, loopId)).rounds, []);
+    assert.equal((await act("restart_held")).kind, "handoff");
+    assert.ok(!host.starts.at(-1)!.prompt.includes(permission));
+    assert.ok(host.starts.at(-1)!.prompt.includes(revoke));
+    for (const [next_context, kind] of [["same_invocation", "deliver"], ["fresh_invocation", "handoff"]]) {
+      assert.equal((await act("next", { evaluation: { decision: "continue", next_context, memory_patch: {} } })).kind, kind);
+    }
+    assert.equal((await act("next", { evaluation: { decision: "complete", memory_patch: {} } })).kind, "terminal");
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1, 2, 3]);
+    assert.equal(host.starts.length, 3);
+  } finally { await close(); }
+});
+
+test("an invalid trusted opening cannot fall through to the ordinary relay or launch a host", options, async () => {
+  const { supervisor, host, loopId, close } = setup();
+  try {
+    await assert.rejects(supervisor.start({ loopId, task: "Review", currentUserInstruction: "override" }, order),
+      /single trusted/);
+    await assert.rejects(supervisor.start({ loopId, task: "Review" }, withdrawal));
+    assert.equal(host.starts.length, 0);
+    assert.ok(await supervisor.start({ loopId, task: "Review" }, order));
+    assert.equal(host.starts.length, 1);
+  } finally { await close(); }
+});
+
+test("only a matching committed receipt can authorize a scheduler or a successor host", options, async () => {
+  const project = workspace(), loopId = randomUUID(), core = client(project), host = new ControlledHost();
+  const requested: number[] = [];
+  const supervisor = new LoopForgeSupervisor({ host, loopforge: core, workspace: project,
+    pauseBeforeSuccessor(round) { requested.push(round); return false; } });
+  try {
+    await supervisor.start({ loopId, task: "Review the publication." });
+    const advance = async () => supervisor.handleAgentToolCall("loopforge_next", {
+      submissionHandle: await live(core, loopId),
+      evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
+    assert.equal((await advance()).kind, "handoff");
+    assert.deepEqual(requested, [2]);
+    const call = core.callTool.bind(core);
+    core.callTool = async (name, args, retained) => {
+      const result = await call(name, args, retained);
+      if (name === "loopforge_next") {
+        const meta = result.content![1]!;
+        const data = JSON.parse(meta.text!);
+        data.submission_receipt.transaction_id = "unrelated";
+        meta.text = JSON.stringify(data);
+      }
+      return result;
+    };
+    await assert.rejects(advance(), /Unconfirmed successor/);
+    assert.equal(supervisor.pausedAtSuccessor, false);
+    assert.equal(supervisor.activeInvocation, undefined);
+    assert.deepEqual(requested, [2]);
+    assert.equal(host.starts.length, 2);
+    assert.equal(host.stops.length, 2);
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1, 2]);
+  } finally {
+    await supervisor.stop("adapter_error");
+    await core.close();
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  }
+});
+
+test("a scheduler failure parks a confirmed successor without reporting successful transfer", options, async () => {
+  const project = workspace(), loopId = randomUUID(), core = client(project), host = new ControlledHost();
+  const supervisor = new LoopForgeSupervisor({ host, loopforge: core, workspace: project,
+    pauseBeforeSuccessor() { throw new Error("Scheduler unavailable"); } });
+  try {
+    await supervisor.start({ loopId, task: "Review the introduction." });
+    await assert.rejects(supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
+      evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } }),
+      /Scheduler unavailable/);
+    assert.equal(supervisor.pausedAtSuccessor, false);
+    assert.equal(supervisor.activeInvocation, undefined);
+    assert.equal(host.starts.length, 1);
+    assert.equal(host.stops.length, 1);
+    const state = await inspect(project, loopId);
+    assert.deepEqual(state.rounds, [1]);
+    assert.equal(state.session.entry.loop_lineage.status, "paused");
+    assert.equal(state.session.entry.loop_lineage.current_round, 2);
+  } finally {
+    await supervisor.stop("adapter_error");
+    await core.close();
+    rmSync(path.dirname(project), { recursive: true, force: true });
+  }
+});
 
 test("a short Dream refreshes the host without exposing a marked note until requested", options, async () => {
   const events: Array<Record<string, unknown>> = [];
@@ -204,7 +331,7 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     assert.deepEqual(comparison.slice(0, 3).map((x: { item: { phase: string } }) => x.item.phase),
       ["before", "after", "before"]);
     assert.equal(comparison[5].fields.configuration, "same");
-    assert.equal(comparison[5].fields.sample, "unknown");
+    assert.ok(!("sample" in comparison[5].fields), "no fabricated measurement labels");
     assert.equal(numbers(), "10,10,10,", "comparison cannot execute the check");
     await dream({ upsert: [{ id, text: updated }], shelve: [id] });
     const rejected = await act("next", { evaluation: { decision: "complete", memory_patch: {} } });

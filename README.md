@@ -111,13 +111,14 @@ and memory before passing the snapshot to the host. Reference material and
 parts marked `inactiveBy` remain readable for review. Read current work
 again after intake completes.
 
-Trusted applications can supply `parts[].scope`, `parts[].shareKey`,
-`focusRequestIds` and `inactiveRequestIds` through `receiveRequest`.
-The adapter forwards these declarations verbatim. Plain CLI messages do
-not acquire inferred scope or eligibility for shorter display. For
-[staged delivery](./docs/USER-GUIDE.md#structured-staged-input-from-a-trusted-runner),
-use a new source key for each new original and retry an interrupted
-delivery with the same key and content.
+A trusted embedding can [supply the first original](./docs/USER-GUIDE.md#trusted-opening-requests)
+with `start(args, first)` and send later requests via `receiveRequest`.
+Scope, focus and inactivity are issuer declarations. Ordinary CLI messages
+carry no inferred scope. The host can return a committed fresh successor to
+a scheduler without fixing the number of rounds or choosing the next context.
+
+Use `--terminal-input` to send the opening through the terminal and
+`--lifecycle-log FILE` to append an operator-only diagnostic log.
 
 The workspace and installed skill files remain available. A clean invocation
 does not replay previous dialogue, tool outputs or uncommitted reasoning; an
@@ -175,7 +176,7 @@ scripted API endpoint, without a live provider key.
 - [Architecture and source map](./docs/ARCHITECTURE.md)
 - [Host integration and support boundary](./docs/HOST-INTEGRATION.md)
 - [Contribution and release checks](./docs/RELEASE-CHECKLIST.md)
-- [Long-task comparison plan (中文, not yet executed)](./docs/LONG-RUN-EVALUATION.zh-CN.md)
-- [Experimental evidence index (中文; historical runs, not current-version guarantees)](./docs/EXPERIMENTS.zh-CN.md)
+- [Long-task comparison plan (中文)](https://github.com/kyrielrving11/LoopForgeAdapter/blob/main/docs/LONG-RUN-EVALUATION.zh-CN.md)
+- [Experimental evidence index (中文; historical runs, not current-version guarantees)](https://github.com/kyrielrving11/LoopForgeAdapter/blob/main/docs/EXPERIMENTS.zh-CN.md)
 
 MIT licensed; see [LICENSE](./LICENSE).

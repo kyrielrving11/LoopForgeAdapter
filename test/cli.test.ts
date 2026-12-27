@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { childEnvironment } from "../src/child-environment.js";
 import { parseCli } from "../src/cli.js";
 
 function workspace(run: (directory: string) => void): void {
@@ -116,3 +117,21 @@ test("CLI keeps ordered capability files outside exact and convenience LoopForge
   }
   assert.throws(() => parseCli(["start", "--task", "x", "--capability-file"]), /requires a value/);
 }));
+
+test("logging and terminal transport are explicit launch options, never work input", () => {
+  const args = ["start", "--task", "Read the brief"];
+  const base = parseCli(args), configured = parseCli([...args, "--lifecycle-log", "events.jsonl", "--terminal-input"]);
+  assert.ok(base !== "help" && configured !== "help");
+  assert.equal(base.lifecycleLog, undefined);
+  assert.equal(base.terminalInput, false);
+  assert.deepEqual(configured, { ...base, lifecycleLog: path.resolve("events.jsonl"), terminalInput: true });
+  assert.throws(() => parseCli([...args, "--lifecycle-log", " "]), /requires a file/);
+  assert.throws(() => parseCli([...args, "--stage", "2"]), /Unknown option/);
+});
+
+test("children only receive their own control credentials and core diagnostics", () => {
+  const original = { LOOPFORGE_HOST_CHANNEL: "old", LoopForge_ADAPTER_CONTROL_TOKEN: "old",
+    LOOPFORGE_MCP_TRACE: "trace", LOOPFORGE_LOG: "1", LOOPFORGE_EXPERIMENT_TERMINAL_INPUT: "1", PATH: "bin" };
+  assert.deepEqual(childEnvironment({ ...original }, "host"), { PATH: "bin" });
+  assert.deepEqual(childEnvironment({ ...original }, "core"), { PATH: "bin", LOOPFORGE_MCP_TRACE: "trace", LOOPFORGE_LOG: "1" });
+});

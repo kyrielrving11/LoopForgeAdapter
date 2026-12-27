@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioMcpClient } from "./mcp/stdio-client.js";
 import { ClaudeCodeDriver } from "./hosts/claude.js";
-import { LoopForgeSupervisor } from "./supervisor.js";
+import { LoopForgeSupervisor, type SupervisorOptions } from "./supervisor.js";
 import type { InvocationHandle, TurnStop } from "./host/contracts.js";
 
 const HELP = `LoopForge Adapter
@@ -22,6 +22,8 @@ Options:
   --mcp-config FILE               Existing Claude MCP config to extend
   --capability-file FILE          Preload explicit UTF-8 capability documentation (repeatable)
   --claude-runtime MODE           restart (default) or reuse with native session hooks
+  --lifecycle-log FILE            Append lifecycle metadata as JSON Lines
+  --terminal-input                Deliver the initial prompt via the terminal
   --unattended                    Ignore stdin and pause unfinished work on idle Stop
   --timeout-seconds N             Pause after N seconds from first delivery (default: disabled)
   --claude-session-id ID           resume this Claude session (resume command only)
@@ -52,6 +54,8 @@ export interface AdapterCliOptions {
   claudeSessionId?: string;
   timeoutSeconds?: number;
   unattended: boolean;
+  lifecycleLog?: string;
+  terminalInput: boolean;
   capabilityFiles: string[];
   input: Record<string, unknown>;
 }
@@ -95,6 +99,8 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   let claudeRuntime: "restart" | "reuse" = "restart";
   let claudeSessionId: string | undefined;
   let unattended = false;
+  let lifecycleLog: string | undefined;
+  let terminalInput = false;
   let timeoutSeconds: number | undefined;
   const capabilityFiles: string[] = [];
   let inputJson: string | undefined;
@@ -117,6 +123,13 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
       }
       timeoutSeconds = Number(seconds);
       index = nextIndex;
+    } else if (flag === "--lifecycle-log") {
+      const [file, next] = value(args, index, flag);
+      if (!file.trim()) throw new Error("--lifecycle-log requires a file");
+      lifecycleLog = path.resolve(file);
+      index = next;
+    } else if (flag === "--terminal-input") {
+      terminalInput = true;
     } else if (flag === "--unattended") {
       unattended = true;
     } else if (flag === "--mcp-config") {
@@ -211,6 +224,8 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
     loopforgeArgs,
     claudeRuntime,
     unattended,
+    terminalInput,
+    ...(lifecycleLog === undefined ? {} : { lifecycleLog }),
     ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
     ...(claudeSessionId === undefined ? {} : { claudeSessionId }),
     capabilityFiles,
@@ -333,20 +348,24 @@ function printResult(result: { content?: Array<{ text?: string }> }): void {
   }
 }
 
-export async function run(argv = process.argv.slice(2), stage?: import("./stage.js").Stage): Promise<number> {
+export async function run(argv = process.argv.slice(2)): Promise<number> {
   const parsed = parseCli(argv);
   if (parsed === "help") {
     process.stdout.write(HELP);
     return 0;
   }
-  const logFile = process.env.LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG;
-  const log = logFile ? new LifecycleLog(logFile) : undefined;
+  return runAdapter(parsed);
+}
+
+export async function runAdapter(parsed: AdapterCliOptions,
+    createSupervisor: (options: SupervisorOptions) => LoopForgeSupervisor = options => new LoopForgeSupervisor(options)
+): Promise<number> {
+  const log = parsed.lifecycleLog ? new LifecycleLog(parsed.lifecycleLog) : undefined;
   let terminal = false;
   const loopforge = loopforgeClient(parsed);
-  const supervisor = new LoopForgeSupervisor({
-    ...(stage ? { stage } : {}),
+  const supervisor = createSupervisor({
     host: new ClaudeCodeDriver({ reuseProcess: parsed.claudeRuntime === "reuse",
-      omitPromptFromArgs: process.env.LOOPFORGE_EXPERIMENT_TERMINAL_INPUT === "1",
+      omitPromptFromArgs: parsed.terminalInput,
       capabilityFiles: parsed.capabilityFiles, observeCompaction: Boolean(log) }),
     loopforge,
     workspace: parsed.workspace,
@@ -389,7 +408,7 @@ export async function run(argv = process.argv.slice(2), stage?: import("./stage.
   try {
     const input = parsed.command === "start"
       ? parsed.input
-      : { ...parsed.input, invocationLost: parsed.input.invocationLost ?? (!stage && parsed.claudeSessionId === undefined) };
+      : { ...parsed.input, invocationLost: parsed.input.invocationLost ?? (parsed.claudeSessionId === undefined) };
     const invocation = parsed.command === "start"
       ? await supervisor.start(input)
       : await supervisor.resume(input);
@@ -409,7 +428,7 @@ export async function run(argv = process.argv.slice(2), stage?: import("./stage.
     clearTimeout(timer);
     if (interrupt) return await interrupt;
     if (supervisor.activeInvocation) await pause(1, "host_exit");
-    return terminal || supervisor.stageYielded ? 0 : exitCode ?? 1;
+    return terminal || supervisor.pausedAtSuccessor ? 0 : exitCode ?? 1;
   } finally {
     clearTimeout(timer);
     process.removeListener("SIGINT", onInterrupt);

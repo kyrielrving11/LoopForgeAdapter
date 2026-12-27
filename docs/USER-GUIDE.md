@@ -162,33 +162,43 @@ fresh prompt refused with a transcript ID, retry without `--claude-session-id`.
 | A person can supply missing information | Use `loopforge_operator_assist` for a temporary wait. A `blocked` decision ends the loop. |
 | A submission reply was lost | Check the session receipt, history and external state before repeating actions. |
 
-### Structured staged input from a trusted runner
+### Trusted opening requests
 
-For the TypeScript supervisor, `stage.original` contains only the current
-request. An optional `stage.request` supplies all other `TrustedRequest`
-fields, including its issuer key, request ID, relation and any named ranges.
-With this option on step one, pass the actual immutable objective as
-`start({ loopId, task })`. The private host channel stores both together
-before starting a host. The first relation must be `new`. A public MCP tool
-cannot set that identity. Without a separate objective, keep the original
-unstructured task intact.
+A controlled embedding can pass a separate original to the TypeScript supervisor.
+The immutable task and this first request are stored together before a host starts.
+Supply only issuer-approved fields. The first relation must be `new`.
 
-Later steps use the same request fields on resume. Give each new original
-a distinct source key, even when its text repeats. On interrupted delivery
-retry the identical request in the same held round. A receipt from a prior
-round or a different original in the occupied round blocks host startup.
-Staged `loopforge_next` takes an evaluation. Instruction relays and rollback
-are unavailable in this mode. The external runner supplies the next request.
+```ts
+await supervisor.start({ loopId, task: "Edit the newsletter." }, {
+  sourceKey: { source: "editor", messageId: "draft-a", revision: "1" },
+  requestId: "a", original: "Check the headline.", relation: { kind: "new" },
+})
+```
 
-Scope, focus and inactivity come from the issuer. Neither step number nor a new session
-retires any earlier restriction. Use UTF-16 offsets into the unmodified
-original. Check `view="inputs", select="directory"` for positions and
-display choices, then read exact originals with their local refs.
+Omit the second argument for a plain task. The CLI and model tools cannot
+assert trusted identity. Enable `trustedRequests: true` for later ordered
+`receiveRequest` calls and real reply receipts. A round can accept multiple
+requests. Reusing an ID for different content is an error.
 
-The adapter audits the `compare` selector on history reads without copying
-references, sample contents or query text. Use the exact observation refs
-from the core. Ordinary Claude tools do not issue trusted observation records.
-An author can save a permitted note or a reproduction method with Dream.
+For a waiting fresh round use `resume({ loopId, invocationLost: false }, { round, request })`.
+This initializes an empty round before host activation. A failed delivery
+can be retried with the same original in that round. An earlier receipt,
+another original or a mismatched round cannot authorize delivery. If the
+first launch was interrupted after storage, resume the existing loop.
+
+A scheduler may return true from `pauseBeforeSuccessor(round)` to stop the
+worker after a committed fresh successor. Verify `pausedAtSuccessor` before
+assigning another worker. This does not constrain the model's decisions.
+Ordinary same-conversation turns, held restarts and rollback operate independently.
+
+Only the issuer controls scope, focus and inactivity. A new round cannot
+retire a restriction. Use UTF-16 offsets into the unmodified original.
+Check `view="inputs", select="directory"` for the recorded positions and
+read originals with local refs. Use `view="help"` for static syntax.
+
+History comparisons preserve provider labels separately from machine facts.
+Ordinary Claude tools cannot issue trusted observation records. The adapter
+audits selectors without copying references, sample contents or query text.
 
 ## Choose a runtime mode
 
@@ -243,8 +253,10 @@ round. LoopForge decides these boundaries. Host reuse preserves services and ski
 skill bodies, implicit habits or guaranteed provider KV/prefix cache hits.
 Explicitly selected reference text can be supplied separately as described below.
 
-Set `LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG` to a JSONL path for lifecycle audit
-events. They include submitted `next_context`, returned prompt mode/level/hash/
+Use `--terminal-input` to send the initial prompt through the terminal
+after the handshake. The same delivery confirmation is required.
+
+Pass `--lifecycle-log FILE` to append JSON Lines lifecycle audit events. They include submitted `next_context`, returned prompt mode/level/hash/
 size, native session hash changes, actual `--resume` use and the `invocationLost`
 decision. Prompt and evaluation bodies are omitted.
 

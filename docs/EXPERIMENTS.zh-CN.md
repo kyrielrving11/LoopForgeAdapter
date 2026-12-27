@@ -3,6 +3,11 @@
 本目录下的真实模型记录用于保留具体运行证据，不是生产保证，也不代表
 实验结果可以跨模型、版本、提示词或任务直接推广。
 
+## 分阶段对照
+
+[分阶段运行器](../experiments/STAGED-RUNS.md)只随源码提供。使用 `npm run build:dev`
+编译实验。普通构建和 npm 包不包含实验入口、运行规则或历史实验报告。
+
 ## 运行报告
 
 - [Claude / DeepSeek 缓存身份实验](./CLAUDE-CACHE-EXPERIMENT.zh-CN.md)：

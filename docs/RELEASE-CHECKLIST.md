@@ -20,7 +20,8 @@ npm run test:e2e
 npm pack --dry-run --json
 ```
 
-`npm test` runs deterministic unit tests. The E2E suite combines real
+`npm run build` compiles only `src`. `npm run build:dev` also compiles
+the tests and the source-only experiment drivers. `npm test` runs deterministic unit tests. The E2E suite combines real
 LoopForge MCP lifecycle tests with opt-in real Claude CLI tests against a
 local scripted API endpoint. It requires neither a live provider key nor
 paid model calls. Missing LoopForge or an unset Claude opt-in skips relevant
@@ -31,7 +32,7 @@ Native CLI reliability tests also require text-only turn termination and final
 HTTP 400/401 failures to pause exactly once, return nonzero, and submit no
 round. Only those test children set `CLAUDE_CODE_MAX_RETRIES=0`; production
 preserves the user's retry policy. See the
-[reliability diagnosis](./CLAUDE-RELIABILITY.zh-CN.md) for the separate live
+[reliability diagnosis](https://github.com/kyrielrving11/LoopForgeAdapter/blob/main/docs/CLAUDE-RELIABILITY.zh-CN.md) for the separate live
 model tool-error recovery experiment and its evidence limits.
 
 The native suite checks exact multiline prompt delivery and verifies that a

@@ -197,11 +197,11 @@ export class Handoff {
     ] };
   }
 
-  async receive(input: TrustedRequest, action: "input" | "stage_input" = "input"): Promise<InputWork> {
-    const { work: reply } = await this.send({ action, input });
+  async receive(input: TrustedRequest, mode: "append" | "initialize" = "append"): Promise<InputWork> {
+    const { work: reply } = await this.send({ action: "input", mode, input });
     const failure = reply as { incoming?: { status: string }; submissionError?: { code: string };
       prompt?: unknown; inputDelivery?: string } | undefined;
-    const message = action === "stage_input" ? "Stage input not confirmed for this round" : "Trusted input not received";
+    const message = mode === "initialize" ? "Opening request not confirmed for this round" : "Trusted input not received";
     if (failure?.incoming?.status === "not_received" && failure.submissionError?.code === "invalid_argument" &&
         failure.inputDelivery === "none" && failure.prompt === null)
       throw new InputRefused(message);

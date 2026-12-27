@@ -138,6 +138,23 @@ L2 标记。如果新旧句柄属于同一个 LoopForge 会话和轮次，且没
 重新取回当前工作，并在读取前后核对版本。只有接入可信请求和答复回执的宿主才
 开放 `loopforge_defer_restart`。独立 CLI 无法确认业务答复，因此隐藏这一工具。
 
+### 可信宿主提供首份委托
+
+支持受控交接的宿主可调用 `supervisor.start({ loopId, task }, first)`。
+`task` 保存不变的总目标，`first` 是含来源、请求 ID 与原文的 `TrustedRequest`，
+关系必须为 `new`。核心在启动宿主前一起保存这两项。普通 CLI 和模型工具不能
+自行声明可信身份。没有独立委托时省略第二个参数。
+
+启用 `trustedRequests: true` 后可在同一轮按顺序调用 `receiveRequest`
+追加或修订要求。只有委托方显式声明的范围和失效关系可以改变展示。
+在等待新会话的轮次，可用 `resume({ loopId, invocationLost: false }, { round, request })`
+初始化空轮，投递中断时用同一轮的相同原件重试。轮次不匹配、另一份原件
+或早先轮次的收据都无法通过检查。
+
+调度程序可通过 `pauseBeforeSuccessor(round)` 在模型提交并选择新会话后暂停，
+确认 `pausedAtSuccessor` 才可交给下一位执行者。普通续轮、同轮重开和回滚
+保持独立。模型可通过 `loopforge_status(view="help")` 按需查询参数用法。
+
 ## 4. 暂停和恢复
 
 无人值守时，可在 `start` 或 `resume` 后加 `--unattended`。即使外层有终端，
@@ -188,7 +205,8 @@ node $Adapter resume --workspace $Project --loopforge-cli $Core --loop-id $LoopI
 没有可恢复的 Claude session 时，才使用默认的 `invocationLost: true`。LoopForge
 仍负责判断会话占用、租约和恢复资格，不要手改 Vault 或制造新轮次绕过它。
 
-设置 `LOOPFORGE_EXPERIMENT_LIFECYCLE_LOG` 可写入 JSONL 审计记录，包含模型提交的
+显式指定 `--terminal-input` 时，适配器在握手后通过终端发送初始提示，仍需确认投递。
+指定 `--lifecycle-log FILE` 可将 JSONL 审计记录追加到文件，包含模型提交的
 `next_context`、返回 prompt 的 `contextMode`/`level`/原因/哈希/字节数、Claude
 session 是否变化、`--resume` 是否实际成功以及 `invocationLost` 是否符合恢复方式。
 日志不保存 prompt 正文或评估内容；session ID 在日志中使用 SHA-256，终端会显示

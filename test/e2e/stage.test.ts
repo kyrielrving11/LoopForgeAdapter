@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { BridgeControlClient } from "../../src/mcp/control.js";
-import { LoopForgeSupervisor } from "../../src/supervisor.js";
+import { StagedSupervisor } from "../../experiments/stage.js";
 import { client, ControlledHost, inspect, inspectRound, lifecycleE2eSkip, live, workspace } from "../fixtures/lifecycle.js";
 
 test("a structured first request is atomic, and later scope changes preserve unclassified and persistent limits",
@@ -23,7 +23,7 @@ test("a structured first request is atomic, and later scope changes preserve unc
           { id: "privacy", start: 0, end: rule.length, scope: "persistent" as const },
           { id: "length", start: rule.length, end: rule.length + body.length, scope: "request" as const },
         ] } : { inactiveRequestIds: ["draft-1"] }) };
-      const run = new LoopForgeSupervisor({ workspace: project, loopforge: core, host,
+      const run = new StagedSupervisor({ workspace: project, loopforge: core, host,
         stage: { index, count: 2, original: index === 1 ? first : second, request } });
       request.sourceKey.source = "post-construction mutation";
       try {
@@ -57,7 +57,7 @@ test("a structured first request is atomic, and later scope changes preserve unc
         const commit = await run.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
           evaluation: { decision: index === 1 ? "continue" : "complete", memory_patch: {},
             ...(index === 1 && { next_context: "fresh_invocation" }) } });
-        assert.equal(commit.kind, index === 1 ? "stage_yield" : "terminal");
+        assert.equal(commit.kind, index === 1 ? "paused" : "terminal");
       } finally { await run.stop("adapter_error"); await core.close(); }
     }
   } finally { rmSync(path.dirname(project), { recursive: true, force: true }); }
@@ -67,7 +67,7 @@ test("an acknowledged assistance pause can retire a waiting unattended host with
     { skip: lifecycleE2eSkip }, async () => {
   const project = workspace(), loopId = randomUUID(), host = new ControlledHost(), core = client(project);
   const original = "Wait for an operator decision.";
-  const run = new LoopForgeSupervisor({ workspace: project, loopforge: core, host, stage: { index: 1, count: 2, original } });
+  const run = new StagedSupervisor({ workspace: project, loopforge: core, host, stage: { index: 1, count: 2, original } });
   try {
     const invocation = await run.start({ loopId, task: original });
     assert.ok(invocation);
@@ -83,7 +83,7 @@ test("an acknowledged assistance pause can retire a waiting unattended host with
     const receipt = await run.pause({ invocation, event });
     assert.equal(JSON.parse(receipt!.content![0]!.text!).status, "paused");
     assert.equal(host.stops.length, 1);
-    assert.equal(run.stageYielded, false);
+    assert.equal(run.pausedAtSuccessor, false);
     const state = await inspect(project, loopId);
     const document = await inspectRound(project, loopId, 1);
     assert.equal(document.feedback, undefined);
@@ -107,14 +107,14 @@ test("a stage requires its own sole request and only an exact held delivery can 
     const host = new ControlledHost(), core = client(project);
     const request = { sourceKey: { source: "editor", messageId, revision: "1" },
       requestId: messageId, relation: { kind: "new" as const } };
-    const run = new LoopForgeSupervisor({ workspace: project, loopforge: core, host,
+    const run = new StagedSupervisor({ workspace: project, loopforge: core, host,
       stage: { index, count: 2, original, request } });
     try {
       if (expected === "interrupt") host.beforeDelivery = () => { throw new Error("interrupted before activation"); };
       const launch = index === 1 ? run.start({ loopId, task: "Review both drafts." }) :
         run.resume({ loopId, invocationLost: false });
       if (expected !== "commit") {
-        await assert.rejects(launch, expected === "reject" ? /stage input/i : /interrupted before activation/);
+        await assert.rejects(launch, expected === "reject" ? /opening request/i : /interrupted before activation/);
         assert.equal(host.starts.length, expected === "reject" ? 0 : 1);
         return;
       }
@@ -125,7 +125,7 @@ test("a stage requires its own sole request and only an exact held delivery can 
       const result = await run.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
         evaluation: { decision: index === 1 ? "continue" : "complete", memory_patch: {},
           ...(index === 1 && { next_context: "fresh_invocation" }) } });
-      assert.equal(result.kind, index === 1 ? "stage_yield" : "terminal");
+      assert.equal(result.kind, index === 1 ? "paused" : "terminal");
     } finally { await run.stop("adapter_error"); await core.close(); }
   };
   try {
@@ -149,7 +149,9 @@ test("five cold project requests share one loop with distinct hosts and exactly 
       const original = "Work item " + randomUUID();
       const host = new ControlledHost();
       const core = client(project);
-      const run = new LoopForgeSupervisor({ workspace: project, loopforge: core, host,
+      const routes: string[] = [];
+      const run = new StagedSupervisor({ workspace: project, loopforge: core, host,
+        onAudit: e => { if (e.type === "next_result" && e.route) routes.push(e.route); },
         stage: { index, count: 5, original } });
       try {
         const h = index === 1 ? await run.start({ loopId, task: original }) :
@@ -173,6 +175,7 @@ test("five cold project requests share one loop with distinct hosts and exactly 
             const fields = schema.properties.evaluation.properties;
             assert.deepEqual(fields.decision.enum, [index === 1 ? "continue" : "complete", "blocked"]);
             assert.equal("next_context" in fields, index === 1);
+            assert.doesNotMatch(JSON.stringify(fields.next_context ?? {}), /same_invocation/);
             const catalog = await core.listTools();
             assert.match(JSON.stringify(catalog.find(t => t.name === "loopforge_next")!.inputSchema), /currentUserInstruction/);
           } finally { await bridge.close(); }
@@ -194,8 +197,9 @@ test("five cold project requests share one loop with distinct hosts and exactly 
         const commit = await submit({ decision: index < 5 ? "continue" : "complete",
           ...(index < 5 ? { next_context: "fresh_invocation" } : {}),
           memory_patch: index === 1 ? { upsert: [{ id: "marker", text: marker }] } : {} });
-        assert.equal(commit.kind, index < 5 ? "stage_yield" : "terminal");
-        assert.equal(run.stageYielded, index < 5);
+        assert.equal(commit.kind, index < 5 ? "paused" : "terminal");
+        assert.equal(run.pausedAtSuccessor, index < 5);
+        assert.deepEqual(routes, [index < 5 ? "stage_yield" : "terminal"]);
         assert.equal(host.starts.length, 1);
         assert.equal(host.stops.length, 1);
       } finally {

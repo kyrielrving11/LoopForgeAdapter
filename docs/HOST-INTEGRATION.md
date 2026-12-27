@@ -198,7 +198,7 @@ Provider KV/prefix caches are controlled by the provider and Claude. Process
 reuse is neither evidence of a cache hit nor a guarantee of token savings.
 The adapter does not depend on those caches for clean-session correctness.
 
-A separate [Claude/DeepSeek experiment](./CLAUDE-CACHE-EXPERIMENT.zh-CN.md)
+A separate [Claude/DeepSeek experiment](https://github.com/kyrielrving11/LoopForgeAdapter/blob/main/docs/CLAUDE-CACHE-EXPERIMENT.zh-CN.md)
 measured cache reuse across native clean sessions after stabilizing the
 provider's user isolation identity and omitting Claude's attribution block.
 This is experimental forwarding code outside the production driver. Ordinary
@@ -215,7 +215,7 @@ The dated live cache, workload and reliability records under `experiments/`
 were collected on 2026-11-13, before the fixed host-context projection was
 added. They remain historical evidence for those exact runs; they do not
 measure the current model-visible metadata boundary or certify current-version
-cache behavior. See the [experiment index](./EXPERIMENTS.zh-CN.md).
+cache behavior. See the [experiment index](https://github.com/kyrielrving11/LoopForgeAdapter/blob/main/docs/EXPERIMENTS.zh-CN.md).
 
 On Windows, `node-pty` may print an `AttachConsole failed` helper warning
 during teardown. It has occurred with successful tests and confirmed host
