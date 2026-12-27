@@ -198,8 +198,8 @@ can retain the original L2 label. When the session and round match and
 there is no submission receipt, the adapter refreshes the current prompt
 in place. Use the latest returned `submissionHandle` for the next submission.
 
-An applied Dream can return just a receipt and new handle when
-`delivery="effect"` is requested. Inspect the actual result because the core
+An applied MCP Dream defaults to a short receipt and new handle.
+Use `delivery="full"` for an explicit refresh. Inspect the actual result because the core
 can fall back to full delivery. If Claude compacts the conversation, the
 adapter reads the latest `view="current"` between matching handle reads.
 It repeats this on every compact event. To change conversation without

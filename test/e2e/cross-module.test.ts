@@ -56,6 +56,44 @@ function setup(onAudit?: (event: Record<string, unknown>) => void) {
   return { project, loopId, host, core, supervisor, read, act, dream, close };
 }
 
+test("a short Dream refreshes the host without exposing a marked note until requested", options, async () => {
+  const events: Array<Record<string, unknown>> = [];
+  const { supervisor, host, loopId, core, act, close } = setup(e => events.push(e));
+  const secret = "First refund across midnight";
+  try {
+    await supervisor.start({ loopId, task: "Check the monthly totals" });
+    const before = await live(core, loopId);
+    const result = await act("dream", { memory_patch: {
+      upsert: [{ id: "refund", title: "Cutoff", text: secret }],
+      revisit: [{ op: "mark", memoryId: "refund" }],
+    } });
+    const receipt = JSON.parse(result.result.content![0]!.text!);
+    assert.equal(receipt.dream.delivery, "effect");
+    assert.equal(receipt.dream.memory.changed[0].revisit, "marked");
+    assert.doesNotMatch(JSON.stringify(result.result), /First refund/);
+    const after = await live(core, loopId);
+    assert.notDeepEqual(after, before);
+    await host.compact!();
+    for (const query of [{ view: "memory", section: "revisit" }, { view: "current", select: "handoff" }]) {
+      const status = await supervisor.handleAgentToolCall("loopforge_status", { loopId, ...query });
+      const items = JSON.parse(status.result.content![0]!.text!).items;
+      assert.match(JSON.stringify(items), /Cutoff/);
+      assert.doesNotMatch(JSON.stringify(items), /First refund/);
+    }
+    assert.deepEqual(await live(core, loopId), after);
+    const submit = await act("next", { evaluation: { decision: "continue",
+      next_context: "fresh_invocation", memory_patch: {} } });
+    assert.equal(submit.kind, "handoff");
+    assert.match(host.starts.at(-1)!.prompt, /1 marked for review/);
+    assert.doesNotMatch(host.starts.at(-1)!.prompt, /First refund/);
+    const read = await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory", memoryId: "refund" });
+    assert.ok(JSON.stringify(read.result).includes(secret));
+    assert.ok(events.some(e => e.select === "handoff"));
+    assert.ok(events.some(e => e.section === "revisit"));
+    assert.doesNotMatch(JSON.stringify(events), /First refund|Cutoff/);
+  } finally { await close(); }
+});
+
 test("independent reads, compaction and held restarts remain distinguishable through a real core", options, async () => {
   const events: Array<Record<string, unknown>> = [];
   const { supervisor, host, loopId, act, dream, close } = setup(e => events.push(e));

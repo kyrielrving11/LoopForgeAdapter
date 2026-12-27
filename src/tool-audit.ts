@@ -5,7 +5,7 @@ export function label(value: unknown, allowed: readonly string[]): string {
 }
 
 const views = ["session", "loop", "all", "audit", "explain", "handle", "current", "inputs", "memory", "history"];
-const sections = ["directory", "all", "revisions", "links", "changes", "matches", "delivery"];
+const sections = ["directory", "all", "revisions", "links", "changes", "matches", "revisit", "delivery"];
 const tools = ["loopforge_status", "loopforge_replay", "loopforge_next", "loopforge_dream",
   "loopforge_checkpoint", "loopforge_operator_assist", "loopforge_restart_held", "loopforge_defer_restart"];
 
@@ -22,6 +22,7 @@ export type ToolAudit = {
   currentSessionHash: string;
   view?: string;
   section?: string;
+  select?: string;
   page?: boolean;
   targeted?: boolean;
   outcome?: "returned" | "error" | "exception";
@@ -43,6 +44,9 @@ export class ToolObserver {
     const event: ToolAudit = {
       type: "tool_call", origin, tool, currentSessionHash, call: ++this.count,
       ...(view ? { view, page: args.cursor !== undefined } : {}),
+      ...(view && args.select !== undefined ? {
+        select: label(args.select, ["active", "read", "initial", "focus", "handoff"]),
+      } : {}),
       ...(view === "memory" ? {
         section: args.section === undefined ? "omitted" : label(args.section, sections),
         targeted: args.memoryId !== undefined || args.memoryIds !== undefined,
