@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { BridgeControlClient } from "../../src/mcp/control.js";
 import { LoopForgeSupervisor } from "../../src/supervisor.js";
 import { client, ControlledHost, inspect, inspectRound, lifecycleE2eSkip, live, workspace } from "../fixtures/lifecycle.js";
 
@@ -48,6 +49,10 @@ test("a structured first request is atomic, and later scope changes preserve unc
           assert.equal(original.text, body);
           assert.equal(original.status, "inactive_request");
           assert.ok(dir.items[0].display.some((d: { form: string }) => d.form === "pointer"));
+          const restored = await host.compact!();
+          assert.match(restored, /inactiveBy parts are for review only/);
+          assert.ok(restored.includes(rule) && restored.includes("Unscoped attribution ban."));
+          assert.ok(restored.includes(second));
         }
         const commit = await run.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
           evaluation: { decision: index === 1 ? "continue" : "complete", memory_patch: {},
@@ -94,6 +99,45 @@ test("an acknowledged assistance pause can retire a waiting unattended host with
   }
 });
 
+test("a stage requires its own sole request and only an exact held delivery can be retried",
+    { skip: lifecycleE2eSkip }, async () => {
+  const project = workspace(), loopId = randomUUID();
+  const original = "Review again.";
+  const attempt = async (index: number, messageId: string, expected: "commit" | "reject" | "interrupt") => {
+    const host = new ControlledHost(), core = client(project);
+    const request = { sourceKey: { source: "editor", messageId, revision: "1" },
+      requestId: messageId, relation: { kind: "new" as const } };
+    const run = new LoopForgeSupervisor({ workspace: project, loopforge: core, host,
+      stage: { index, count: 2, original, request } });
+    try {
+      if (expected === "interrupt") host.beforeDelivery = () => { throw new Error("interrupted before activation"); };
+      const launch = index === 1 ? run.start({ loopId, task: "Review both drafts." }) :
+        run.resume({ loopId, invocationLost: false });
+      if (expected !== "commit") {
+        await assert.rejects(launch, expected === "reject" ? /stage input/i : /interrupted before activation/);
+        assert.equal(host.starts.length, expected === "reject" ? 0 : 1);
+        return;
+      }
+      assert.ok(await launch);
+      const directory = await core.callTool("loopforge_status", { loopId, view: "inputs", select: "directory" });
+      assert.deepEqual(JSON.parse(directory.content![0]!.text!).items.map((i: { requestId: string }) => i.requestId),
+        ["first", "second"].slice(0, index));
+      const result = await run.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
+        evaluation: { decision: index === 1 ? "continue" : "complete", memory_patch: {},
+          ...(index === 1 && { next_context: "fresh_invocation" }) } });
+      assert.equal(result.kind, index === 1 ? "stage_yield" : "terminal");
+    } finally { await run.stop("adapter_error"); await core.close(); }
+  };
+  try {
+    await attempt(1, "first", "commit");
+    await attempt(2, "first", "reject");
+    await attempt(2, "second", "interrupt");
+    await attempt(2, "third", "reject");
+    await attempt(2, "second", "commit");
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1, 2]);
+  } finally { rmSync(path.dirname(project), { recursive: true, force: true }); }
+});
+
 test("five cold project requests share one loop with distinct hosts and exactly one commit each",
     { skip: lifecycleE2eSkip }, async () => {
   const project = workspace();
@@ -116,8 +160,30 @@ test("five cold project requests share one loop with distinct hosts and exactly 
         assert.ok(host.starts[0]!.prompt.includes(original), "new instruction not delivered");
         const submissionHandle = await live(core, loopId);
         const submit = (evaluation: object) => run.handleAgentToolCall("loopforge_next", { submissionHandle, evaluation });
+        if (index === 1 || index === 5) {
+          const env = host.starts[0]!.bridge!.env;
+          const bridge = new BridgeControlClient({ address: env.LOOPFORGE_ADAPTER_CONTROL_ENDPOINT!,
+            token: env.LOOPFORGE_ADAPTER_CONTROL_TOKEN! });
+          try {
+            const schema = (await bridge.listTools()).find(t => t.name === "loopforge_next")!.inputSchema as {
+              required: string[]; properties: { evaluation: { properties: { decision: { enum: string[] }; next_context?: unknown } } }
+            };
+            assert.ok(schema.required.includes("evaluation"));
+            assert.ok(!("currentUserInstruction" in schema.properties || "recovery" in schema.properties));
+            const fields = schema.properties.evaluation.properties;
+            assert.deepEqual(fields.decision.enum, [index === 1 ? "continue" : "complete", "blocked"]);
+            assert.equal("next_context" in fields, index === 1);
+            const catalog = await core.listTools();
+            assert.match(JSON.stringify(catalog.find(t => t.name === "loopforge_next")!.inputSchema), /currentUserInstruction/);
+          } finally { await bridge.close(); }
+        }
         if (index < 5) {
           assert.equal((await submit({ decision: "complete", memory_patch: {} })).result.isError, true);
+          const relay = await run.handleAgentToolCall("loopforge_next", { submissionHandle,
+            currentUserInstruction: "Invent the next assignment.",
+            evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
+          assert.equal(relay.result.isError, true);
+          assert.match(relay.result.content![0]!.text!, /currentUserInstruction/);
           assert.deepEqual(await live(core, loopId), submissionHandle);
         }
         if (index > 1) {

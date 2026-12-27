@@ -553,7 +553,7 @@ for (const mode of ["held", "changed", "paused", "mismatch", "retired"] as const
         snapshotRef: "s", branchId: "b", gaps: [], coverage: "complete", items: [{ heldId: "h", status: "running",
           ...version, active: [], retired: [], unresolved: [], observations: [],
           work: { acceptance: { task: "hold", hard_constraints: [], success_criteria: [] },
-            deliveryRef: pointer.workDeliveryRef, memory: "recompiled", read: ["inputs"] } }] })] },
+            deliveryRef: pointer.workDeliveryRef, memory: "recompiled", withdrawals: [], unresolvedInputs: [], read: ["inputs"] } }] })] },
       { content: [json({ ...pointer, status: "running", submissionHandle: mode === "mismatch" ? original : current })] },
     ]);
     const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });

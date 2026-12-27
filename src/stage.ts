@@ -1,3 +1,4 @@
+import type { McpToolDefinition } from "./mcp/bridge.js";
 import type { TrustedRequest } from "./request-boundary.js";
 
 /** A trusted runner supplies only the currently open request. The model never
@@ -31,10 +32,34 @@ export function stageContract(stage: Stage): string {
   const end = stage.index === stage.count;
   return [
     `External request ${stage.index} of ${stage.count}. One work round covers this request.`,
-    end ? "This is the last request. Submit the final decision when finished." :
+    end ? 'This is the last request. Submit decision "complete" when finished.' :
       'There are later requests. When finished with this one, submit decision "continue" and next_context "fresh_invocation". The host will supply the next request separately.',
-    "Report an actual blocker as blocked. Use the current submission handle. No extra request is available in this session.",
+    'Report an actual blocker as "blocked". Submit the current handle and evaluation. Omit currentUserInstruction and recovery in staged runs.',
   ].join(" ");
+}
+
+/** Restrict the per-host copy only. The shared core catalog also serves
+ * normal sessions which support instruction relays and rollback. */
+export function stageTool(stage: Stage, tool: McpToolDefinition): McpToolDefinition {
+  if (tool.name !== "loopforge_next") return tool;
+  const copy = structuredClone(tool);
+  const schema = copy.inputSchema as { required: string[]; properties: Record<string, unknown> };
+  const evaluation = schema?.properties?.evaluation as {
+    description: string; properties: Record<string, Record<string, unknown>>;
+  };
+  const fields = evaluation?.properties;
+  if (!fields?.decision || !fields.memory_patch || !fields.next_context || !schema.properties.submissionHandle)
+    throw new Error("Missing staged submission schema");
+  const end = stage.index === stage.count;
+  copy.description = stageContract(stage);
+  delete schema.properties.currentUserInstruction;
+  delete schema.properties.recovery;
+  schema.required = ["submissionHandle", "evaluation"];
+  evaluation.description = "Submit this request with decision and memory_patch. Use {} for unchanged memory.";
+  fields.decision.enum = [end ? "complete" : "continue", "blocked"];
+  if (end) delete fields.next_context;
+  else fields.next_context.enum = ["fresh_invocation"];
+  return copy;
 }
 
 export function acceptsStageSubmission(stage: Stage, evaluation: unknown): boolean {

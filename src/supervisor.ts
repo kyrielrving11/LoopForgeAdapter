@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { acceptsStageSubmission, stageContract, stageRequest, validateStage, type Stage } from "./stage.js";
-import { Handoff, type Incoming, type Work } from "./mcp/handoff.js";
+import { acceptsStageSubmission, stageContract, stageRequest, stageTool, validateStage, type Stage } from "./stage.js";
+import { Handoff, InputRefused, type InputDelivery, type Incoming, type Work } from "./mcp/handoff.js";
 import { restoreCurrent } from "./mcp/restore.js";
 import { RequestBoundary, type AnswerReceipt, type TrustedRequest } from "./request-boundary.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -184,7 +184,8 @@ export class LoopForgeSupervisor {
         throw new Error("Pending input. Read current work and the live handle before retrying.");
     }
     if (this.stage && (name === "loopforge_restart_held" ||
-        (name === "loopforge_next" && !acceptsStageSubmission(this.stage, args.evaluation)))) {
+        (name === "loopforge_next" && ("currentUserInstruction" in args || "recovery" in args ||
+          !acceptsStageSubmission(this.stage, args.evaluation))))) {
       return { kind: "deliver", invocationId: current.invocationId,
         result: { isError: true, content: [{ type: "text", text: stageContract(this.stage) }] } };
     }
@@ -340,7 +341,7 @@ export class LoopForgeSupervisor {
             tool === "loopforge_start" ? "start" : invocationLost ? "lost" :
               classification.metadata.contextReason === "recovery_redo" ? "redo" : fresh ? "successor" : "resume");
           if (this.stage && tool === "loopforge_resume") {
-            const input = await this.handoff!.receive(stageRequest(this.stage));
+            const input = await this.handoff!.receive(stageRequest(this.stage), "stage_input");
             prepared = await this.handoff!.prepare(input.submissionHandle, "successor");
           }
           invocation = await this.install(prepared, undefined, this.resumeSessionId);
@@ -358,41 +359,64 @@ export class LoopForgeSupervisor {
 
   /** The embedding delivers the returned work to the existing invocation
    * when no replacement was requested. This API is never a model tool. */
-  receiveRequest(input: TrustedRequest, sequence: number): Promise<
-    { disposition: "delivered" | "waiting_for_idle" | "stored"; incoming: Incoming } |
-    { disposition: "awaiting_answer"; incoming: { status: "not_received" } } |
-    { disposition: "in_place"; incoming: Incoming; work: Work }
+  async receiveRequest(input: TrustedRequest, sequence: number): Promise<
+    InputDelivery | { disposition: "awaiting_answer"; incoming: { status: "not_received" } }
   > {
     const message = structuredClone(input);
     const handoff = this.handoff;
     const requests = this.requests;
-    if (!handoff || !requests) return Promise.reject(new Error("Trusted input channel unavailable"));
+    if (!handoff || !requests) throw new Error("Trusted input channel unavailable");
     requests.check(sequence);
     handoff.queueInput();
-    return this.runExclusive(async () => {
-      handoff.takeInput();
-      if (this.handoff !== handoff || this.requests !== requests) throw new Error("Inactive input channel");
-      requests.check(sequence);
-      if (handoff.holdRevision(message)) {
-        requests.record(message, sequence, false);
-        return { disposition: "awaiting_answer", incoming: { status: "not_received" } };
-      }
-      const work = await handoff.receive(message);
-      requests.record(message, sequence, work.incoming.status === "stored");
-      const delivery = handoff.batchPrompt(work);
-      if (this.active && work.prompt !== null) this.refresh(this.active, work.submissionHandle);
-      if (handoff.hasQueuedInput || this.retirementUnconfirmed) return { disposition: "stored", incoming: work.incoming };
-      if (!this.active) {
-        // A revision invalidated the candidate while the old host was frozen.
-        await this.install(await handoff.prepare(handoff.held, requests.due ? "next_request" : "lost"));
-        return { disposition: "delivered", incoming: work.incoming };
-      }
-      if (!requests.due) return delivery
-        ? { disposition: "in_place", incoming: work.incoming, work: delivery }
-        : { disposition: "stored", incoming: work.incoming };
-      const switched = await this.switchIfIdle();
-      return { disposition: switched ? "delivered" : "waiting_for_idle", incoming: work.incoming };
+    // The promise for the last accepted message may outlive this queue slot.
+    // Always drain it, even if the final arrival fails ordering or validation.
+    return new Promise((resolve, reject) => {
+      void this.runExclusive(async () => {
+        handoff.takeInput();
+        try {
+          if (this.handoff !== handoff || this.requests !== requests) throw new Error("Inactive input channel");
+          requests.check(sequence);
+          if (handoff.holdRevision(message)) {
+            requests.record(message, sequence, false);
+            resolve({ disposition: "awaiting_answer", incoming: { status: "not_received" } });
+            return;
+          }
+          if (handoff.awaitingOperator)
+            throw new Error("Waiting for an operator answer. Retry this input after the answer.");
+          try {
+            const work = await handoff.receive(message);
+            requests.record(message, sequence, work.incoming.status === "stored");
+            if (this.active && work.prompt !== null) this.refresh(this.active, work.submissionHandle);
+            handoff.acceptInput(work, resolve, reject);
+          } catch (error) {
+            if (!(error instanceof InputRefused)) {
+              // An uncertain write may already have withdrawn authority.
+              this.requests = undefined;
+              if (this.active) await this.retire(this.active, "adapter_error");
+            }
+            throw error;
+          }
+        } finally {
+          const pending = handoff.takeDelivery();
+          if (pending) await this.deliverInput(handoff, requests, pending.incoming, pending.work)
+            .then(pending.resolve, pending.reject);
+        }
+      }).catch(reject);
     });
+  }
+
+  private async deliverInput(handoff: Handoff, requests: RequestBoundary, incoming: Incoming,
+      work: Work | undefined): Promise<InputDelivery> {
+    if (this.handoff !== handoff || this.requests !== requests || this.retirementUnconfirmed)
+      return { disposition: "stored", incoming };
+    if (!this.active) {
+      // A revision invalidated the candidate while the old host was frozen.
+      await this.install(await handoff.prepare(handoff.held, requests.due ? "next_request" : "lost"));
+      return { disposition: "delivered", incoming };
+    }
+    if (!requests.due) return work ? { disposition: "in_place", incoming, work } : { disposition: "stored", incoming };
+    const switched = await this.switchIfIdle();
+    return { disposition: switched ? "delivered" : "waiting_for_idle", incoming };
   }
 
   /** Retry the outstanding switch after native tools drain. No input replay. */
@@ -748,10 +772,13 @@ export class LoopForgeSupervisor {
   private async handleControlRequest(request: BridgeControlRequest): Promise<BridgeControlResponse> {
     if (request.type === "list_tools") {
       const tools = await this.bridge.listAgentTools();
+      const stage = this.stage;
+      if (stage) return { type: "list_tools_result", requestId: request.requestId,
+        tools: tools.map(tool => stageTool(stage, tool)) };
       const schema = tools.find(t => t.name === "loopforge_next")?.inputSchema as
         { properties?: { submissionHandle?: unknown } } | undefined;
       const submissionHandle = schema?.properties?.submissionHandle;
-      if (this.handoff && submissionHandle && !this.stage) {
+      if (this.handoff && submissionHandle) {
         tools.push({ name: "loopforge_restart_held",
           description: "Open a clean conversation now for this same held work. No submission, retry or new round.",
           inputSchema: { type: "object", properties: { submissionHandle }, required: ["submissionHandle"], additionalProperties: false } });

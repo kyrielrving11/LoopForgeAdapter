@@ -11,7 +11,7 @@ const plan = "a".repeat(64);
 const live = { ok: true, loopId, view: "handle", round: 2, attempt: 1, status: "running",
   workDeliveryRef: plan, submissionHandle: handle };
 const work = { acceptance: { task: "Review", hard_constraints: ["Keep data"], success_criteria: [] },
-  deliveryRef: plan, read: ["inputs"] };
+  deliveryRef: plan, memory: "0 entries", unresolvedInputs: [], withdrawals: [], read: ["inputs"] };
 const held = { heldId: "held", round: 2, attempt: 1, status: "running", observations: [],
   active: [], retired: [], unresolved: [], work };
 const row = JSON.stringify(held);
@@ -43,12 +43,29 @@ test("compact reads a contiguous current snapshot, rejects wrong views, gaps and
     await assert.rejects(restoreCurrent(client(change), loopId, handle));
 });
 
+test("compact explains inactive, unresolved and prior-branch inputs only when applicable", async () => {
+  const plain = await restoreCurrent(client(), loopId, handle);
+  assert.doesNotMatch(plain, /review only|prior-branch|Verify unresolved/);
+  const restored = await restoreCurrent(client({}, {
+    ...held, active: [{ localRef: "a", text: "earlier draft", scope: "request", inactiveBy: "b" }],
+    priorBranch: [{ localRef: "p", text: "prior limit", requiresRevalidation: true }],
+    unresolved: ["c"], work: { ...work, unresolvedInputs: [{ localRef: "c", original: "uncertain" }] },
+  }), loopId, handle);
+  for (const word of ["review only", "prior-branch", "Verify unresolved", "earlier draft", "prior limit", "uncertain"])
+    assert.ok(restored.includes(word));
+});
+
 test("compact binds the complete row to the live work on both sides of the read", async () => {
   for (const replacement of [
     { ...held, round: 3 }, { ...held, attempt: 2 }, { ...held, active: undefined },
     { ...held, work: { ...work, deliveryRef: "b".repeat(64) } },
     { ...held, work: { ...work, forOrientationOnly: true } },
     { ...held, work: { ...work, acceptance: null } },
+    { ...held, work: { ...work, withdrawals: undefined } },
+    { ...held, work: { ...work, memory: undefined } },
+    { ...held, priorBranch: [{ localRef: "old", text: "prior" }] },
+    { ...held, unresolved: ["missing"] },
+    { ...held, unresolved: ["a"], work: { ...work, unresolvedInputs: [{ localRef: "b", original: "extra" }] } },
   ]) await assert.rejects(restoreCurrent(client({}, replacement), loopId, handle));
   for (const final of [{ workDeliveryRef: "b".repeat(64) }, { workDeliveryRef: null },
     { attempt: 2 }, { round: 3 }, { view: "session" }])

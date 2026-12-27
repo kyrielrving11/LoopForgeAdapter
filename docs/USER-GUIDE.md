@@ -173,8 +173,14 @@ before starting a host. The first relation must be `new`. A public MCP tool
 cannot set that identity. Without a separate objective, keep the original
 unstructured task intact.
 
-Later steps use the same request fields on resume. Scope, focus and
-inactivity come from the issuer. Neither step number nor a new session
+Later steps use the same request fields on resume. Give each new original
+a distinct source key, even when its text repeats. On interrupted delivery
+retry the identical request in the same held round. A receipt from a prior
+round or a different original in the occupied round blocks host startup.
+Staged `loopforge_next` takes an evaluation. Instruction relays and rollback
+are unavailable in this mode. The external runner supplies the next request.
+
+Scope, focus and inactivity come from the issuer. Neither step number nor a new session
 retires any earlier restriction. Use UTF-16 offsets into the unmodified
 original. Check `view="inputs", select="directory"` for positions and
 display choices, then read exact originals with their local refs.

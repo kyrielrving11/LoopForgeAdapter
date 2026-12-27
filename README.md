@@ -106,12 +106,18 @@ resumes. The agent can use `view="inputs", select="read"` to open an
 Recovery checks the live handle, round, attempt and canonical
 `workDeliveryRef` on both sides of the paged read. A different delivery,
 an orientation-only response or a queued trusted revision blocks stale
-recovery. Read current work again after intake completes.
+recovery. The adapter also checks for withdrawals, unresolved originals
+and memory before passing the snapshot to the host. Reference material and
+parts marked `inactiveBy` remain readable for review. Read current work
+again after intake completes.
 
 Trusted applications can supply `parts[].scope`, `parts[].shareKey`,
 `focusRequestIds` and `inactiveRequestIds` through `receiveRequest`.
 The adapter forwards these declarations verbatim. Plain CLI messages do
-not acquire inferred scope or eligibility for shorter display.
+not acquire inferred scope or eligibility for shorter display. For
+[staged delivery](./docs/USER-GUIDE.md#structured-staged-input-from-a-trusted-runner),
+use a new source key for each new original and retry an interrupted
+delivery with the same key and content.
 
 The workspace and installed skill files remain available. A clean invocation
 does not replay previous dialogue, tool outputs or uncommitted reasoning; an

@@ -312,6 +312,9 @@ for (const withdrawFirst of [true, false]) test(
         const queued = await supervisor.receiveRequest(withdrawal, 2);
         assert.equal(queued.disposition, "awaiting_answer");
         assert.ok(!JSON.stringify(await read("inputs")).includes(revoke));
+        await assert.rejects(supervisor.receiveRequest(trace, 3), /operator answer/i);
+        assert.equal(supervisor.awaitingOperator, true);
+        assert.equal(host.stops.length, 0);
       }
       const answer = await supervisor.handleAgentToolCall("loopforge_operator_assist",
         { operation: "respond", requestId, response: "FIXTURE_B", submissionHandle: handle });
@@ -540,6 +543,51 @@ test("trusted input is frozen at arrival even when the caller immediately reuses
     const received = inputs.inputs.at(-1);
     assert.equal(received.original, order.original);
     assert.deepEqual(received.sourceKey, order.sourceKey);
+  } finally { await close(); }
+});
+
+test("a rejected batch tail cannot strand a stored withdrawal or release the obsolete handle", options, async () => {
+  const { supervisor, loopId, host, core, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Respect revised scope." });
+    await supervisor.receiveRequest(order, 1);
+    const old = await live(core, loopId);
+    const [first] = await Promise.all([supervisor.receiveRequest(withdrawal, 2),
+      assert.rejects(supervisor.receiveRequest({ ...order, original: order.original + " different" }, 3),
+        /Trusted input not received/),
+      assert.rejects(supervisor.receiveRequest(trace, 2), /Unknown event order/)]);
+    assert.equal(first.disposition, "in_place");
+    assert.equal(first.incoming.status, "stored");
+    assert.match(first.work.prompt, /WITHDRAW_STAGING_ONLY/);
+    assert.doesNotMatch(first.work.prompt, /ALLOW_STAGING_ONCE/);
+    assert.notDeepEqual(old, first.work.submissionHandle);
+    assert.deepEqual(first.work.submissionHandle, await live(core, loopId));
+    assert.equal(host.starts.length, 1);
+    assert.equal((await supervisor.receiveRequest(withdrawal, 4)).disposition, "stored");
+    const last = await supervisor.receiveRequest(trace, 5);
+    assert.equal(last.disposition, "in_place");
+    assert.match(last.work.prompt, /WITHDRAW_STAGING_ONLY/);
+  } finally { await close(); }
+});
+
+test("a lost input reply cannot release pending work from before a possibly durable withdrawal", options, async () => {
+  const { supervisor, loopId, host, core, read, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Check delivery before using permission." });
+    const send = core.hostRequest.bind(core);
+    core.hostRequest = async command => {
+      const reply = await send(command);
+      if (command.action === "input" && (command.input as TrustedRequest).original === revoke)
+        throw new Error("lost input reply");
+      return reply;
+    };
+    const [first] = await Promise.all([supervisor.receiveRequest(order, 1),
+      assert.rejects(supervisor.receiveRequest(withdrawal, 2), /lost input reply/)]);
+    assert.equal(first.disposition, "stored");
+    assert.equal(supervisor.activeInvocation, undefined);
+    assert.equal(host.stops.length, 1);
+    assert.match(JSON.stringify(await read("current")), /WITHDRAW_STAGING_ONLY/);
+    await assert.rejects(supervisor.receiveRequest(trace, 3), /unavailable/);
   } finally { await close(); }
 });
 

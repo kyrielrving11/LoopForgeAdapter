@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import { createConnection } from "node:net";
 import { test } from "node:test";
@@ -8,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { ClaudeCodeDriver, type PtyFactory, type PtyProcess } from "../src/hosts/claude.js";
 import { callClaudeLifecycleHook, claudePromptHash, claudeSubmittedPromptHash, type ClaudeHookEndpoint, type ClaudeHookInput } from "../src/hosts/claude-lifecycle.js";
-import { windowsPtyNeedsPaste } from "../src/hosts/windows-pty.js";
+import { releaseExitedConpty, windowsPtyNeedsPaste } from "../src/hosts/windows-pty.js";
 
 class HookPty implements PtyProcess {
   readonly pid = 4567;
@@ -20,6 +22,45 @@ class HookPty implements PtyProcess {
   onData(): { dispose(): void } { return { dispose() {} }; }
   onExit(listener: (event: { exitCode: number }) => void): { dispose(): void } { this.exits.push(listener); return { dispose() {} }; }
 }
+
+test("ConPTY cleanup requires a matching exited native process and closed output", () => {
+  const released: string[] = [];
+  const terminal = Object.assign(new HookPty(() => {}), { _agent: {
+    _useConpty: true, innerPid: 4567, exitCode: undefined as number | undefined,
+    inSocket: { destroy() { released.push("input"); } }, outSocket: { destroyed: false },
+    _conoutSocketWorker: { dispose() { released.push("worker"); } },
+  } });
+  assert.equal(releaseExitedConpty(terminal), false);
+  terminal._agent.exitCode = 0;
+  assert.equal(releaseExitedConpty(terminal), false);
+  terminal._agent.outSocket.destroyed = true;
+  terminal._agent.innerPid++;
+  assert.equal(releaseExitedConpty(terminal), false);
+  assert.deepEqual(released, []);
+  terminal._agent.innerPid--;
+  assert.equal(releaseExitedConpty(terminal), true);
+  assert.deepEqual(released, ["input", "worker"]);
+});
+
+test("an exited Windows PTY releases its worker without polling the old PID", { skip: process.platform !== "win32" }, async () => {
+  // An independent Node process must drain its event loop without process.exit().
+  const helper = new URL("../src/hosts/windows-pty.js", import.meta.url);
+  const program = `
+    import { releaseExitedConpty } from ${JSON.stringify(helper.href)};
+    import { createRequire } from "node:module";
+    const pty = createRequire(${JSON.stringify(helper.href)})("node-pty");
+    const child = pty.spawn(process.execPath, ["-e", "setTimeout(() => {}, 150)"], { useConpty: true });
+    child.onData(() => {});
+    child.onExit(() => {
+      if (!releaseExitedConpty(child)) throw Error("Unrecognized node-pty resource layout");
+      console.log("released");
+    });
+  `;
+  const { stdout, stderr } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", program],
+    { timeout: 15000, windowsHide: true });
+  assert.equal(stdout.trim(), "released");
+  assert.doesNotMatch(stderr, /AttachConsole|conpty_console_list_agent/);
+});
 
 test("Windows preflight matches the installed node-pty escaping at the CreateProcessW boundary", () => {
   // Compare with the dependency only in tests. Runtime must not import private package paths.

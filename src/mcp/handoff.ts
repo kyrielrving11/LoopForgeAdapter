@@ -23,6 +23,19 @@ export interface Work extends Record<string, unknown> {
 }
 export type Incoming = { status: "stored" | "duplicate"; localRef: string };
 type InputWork = (Work | { prompt: null; submissionHandle: Handle }) & { incoming: Incoming };
+export type InputDelivery =
+  | { disposition: "delivered" | "waiting_for_idle" | "stored"; incoming: Incoming }
+  | { disposition: "in_place"; incoming: Incoming; work: Work };
+type PendingInput = {
+  incoming: Incoming;
+  work: Work | undefined;
+  resolve: (delivery: InputDelivery) => void;
+  reject: (error: unknown) => void;
+};
+
+/** The core explicitly refused before writing. Other failures may have
+ * changed the held work, including a lost reply after durable storage. */
+export class InputRefused extends Error {}
 
 function instance(handle: InvocationHandle): Instance {
   return { instanceId: handle.invocationId, nativeId: handle.sessionId, pid: handle.pid };
@@ -46,7 +59,7 @@ export class Handoff {
   // Intake is announced synchronously, before it can wait behind a tool
   // result. A revision counter sampled in prepare misses earlier arrivals.
   private queued = 0;
-  private pendingDelivery: Work | undefined;
+  private pending: PendingInput | undefined;
 
   constructor(private readonly client: LoopForgeMcpClient, readonly loopId: string) {}
 
@@ -58,7 +71,7 @@ export class Handoff {
   track(value: unknown): void {
     if (!isHandle(value)) throw new Error("Missing work version");
     if (isDeepStrictEqual(this.current, value)) return;
-    this.pendingDelivery = undefined;
+    this.settleStored();
     this.current = { ...value };
   }
 
@@ -184,25 +197,45 @@ export class Handoff {
     ] };
   }
 
-  async receive(input: TrustedRequest): Promise<InputWork> {
-    const work = (await this.send({ action: "input", input })).work as InputWork;
-    if (!work?.incoming?.localRef ||
-        !(work.incoming.status === "stored" ? typeof work.prompt === "string" && work.prompt :
+  async receive(input: TrustedRequest, action: "input" | "stage_input" = "input"): Promise<InputWork> {
+    const { work: reply } = await this.send({ action, input });
+    const failure = reply as { incoming?: { status: string }; submissionError?: { code: string };
+      prompt?: unknown; inputDelivery?: string } | undefined;
+    const message = action === "stage_input" ? "Stage input not confirmed for this round" : "Trusted input not received";
+    if (failure?.incoming?.status === "not_received" && failure.submissionError?.code === "invalid_argument" &&
+        failure.inputDelivery === "none" && failure.prompt === null)
+      throw new InputRefused(message);
+    const work = reply as InputWork;
+    if (typeof work?.incoming?.localRef !== "string" || !work.incoming.localRef ||
+        !isHandle(work.submissionHandle) || work.submissionHandle.sessionId !== this.held.sessionId ||
+        !(work.incoming.status === "stored" ? typeof work.prompt === "string" && work.prompt &&
+          work.inputDelivery === "prepared" && !isDeepStrictEqual(work.submissionHandle, this.held) :
           work.incoming.status === "duplicate" && work.prompt === null &&
             isDeepStrictEqual(work.submissionHandle, this.held)))
-      throw new Error("Trusted input not received");
+      throw new Error(message);
     this.track(work.submissionHandle);
     return work;
   }
 
-  /** A duplicate has its own receipt but cannot erase the newest prompt
-   * in this batch. No prompt is replayed after the batch has drained. */
-  batchPrompt(work: InputWork): Work | undefined {
-    if (work.prompt !== null) this.pendingDelivery = work;
+  /** Keep only the last accepted caller waiting, outside the mutation queue.
+   * A duplicate inherits the pending prompt. A refusal cannot claim it. */
+  acceptInput(work: InputWork, resolve: PendingInput["resolve"], reject: PendingInput["reject"]): void {
+    const delivery = work.prompt !== null ? work : this.pending?.work;
+    this.settleStored();
+    this.pending = { incoming: work.incoming, work: delivery, resolve, reject };
+  }
+
+  private settleStored(): void {
+    const prior = this.pending;
+    this.pending = undefined;
+    prior?.resolve({ disposition: "stored", incoming: prior.incoming });
+  }
+
+  takeDelivery(): PendingInput | undefined {
     if (this.hasQueuedInput) return;
-    const delivery = this.pendingDelivery;
-    this.pendingDelivery = undefined;
-    return delivery;
+    const pending = this.pending;
+    this.pending = undefined;
+    return pending;
   }
 
   async release(): Promise<void> {

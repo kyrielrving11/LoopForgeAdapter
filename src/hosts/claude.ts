@@ -84,7 +84,16 @@ function defaultExecutable(platform: NodeJS.Platform): string {
 async function stopTree(pid: number, platform: NodeJS.Platform): Promise<void> {
   if (platform === "linux") return stopLinuxProcessGroup(pid);
   if (platform === "win32") {
-    await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
+    try {
+      await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
+    } catch (error) {
+      // A descendant may have gone away during taskkill. Do not fall back
+      // to a second PTY kill when the root is gone. The runtime still
+      // requires the terminal exit event before releasing this invocation.
+      try { process.kill(pid, 0); }
+      catch (probe) { if ((probe as NodeJS.ErrnoException).code === "ESRCH") return; }
+      throw error;
+    }
     return;
   }
   try {

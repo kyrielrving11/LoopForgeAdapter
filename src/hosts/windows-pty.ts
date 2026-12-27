@@ -1,3 +1,5 @@
+import type { PtyProcess } from "./claude.js";
+
 // CreateProcessW accepts 32,767 UTF-16 code units including the terminating NUL.
 const MAX_COMMAND_UNITS = 32_766;
 
@@ -26,4 +28,36 @@ export function windowsPtyNeedsPaste(executable: string, args: readonly string[]
     throw new Error("Claude launch options exceed the Windows command-line limit even without the prompt");
   }
   return units + 1 + argumentUnits(prompt) > MAX_COMMAND_UNITS;
+}
+
+type ConptyProcess = PtyProcess & { _agent?: {
+  _useConpty?: boolean;
+  innerPid?: number;
+  exitCode?: number;
+  outSocket?: { destroyed: boolean };
+  inSocket?: { destroy(): void };
+  _conoutSocketWorker?: { dispose(): void };
+} };
+
+/** Native exit precedes the terminal exit event while output drains. This
+ * prevents signaling the old PID. Replacement still needs the exit event. */
+export function conptyExited(terminal: PtyProcess): boolean {
+  const agent = (terminal as ConptyProcess)._agent;
+  return agent?._useConpty === true && agent.innerPid === terminal.pid && Number.isInteger(agent.exitCode);
+}
+
+/** After node-pty 1.1 observes native exit, destroy() calls kill() again.
+ * That forks an AttachConsole helper and can target a reused PID on timeout.
+ * At this point the native process handle and output socket are already
+ * closed. Release only the remaining input pipe and output worker. Keep
+ * this dependency-specific check here until node-pty offers a public
+ * release-only operation. Never use it to establish process termination. */
+export function releaseExitedConpty(terminal: PtyProcess): boolean {
+  const agent = (terminal as ConptyProcess)._agent;
+  if (!conptyExited(terminal) || agent?.outSocket?.destroyed !== true ||
+      typeof agent.inSocket?.destroy !== "function" || typeof agent._conoutSocketWorker?.dispose !== "function")
+    return false;
+  agent.inSocket.destroy();
+  agent._conoutSocketWorker.dispose();
+  return true;
 }

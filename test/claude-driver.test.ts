@@ -142,6 +142,36 @@ test("restart Claude stops the old host before a replacement starts", async () =
   await driver.stopInvocation(second, "terminal");
 }));
 
+test("Windows waits for the PTY exit event after a partial tree stop without killing an exited PID again",
+  async () => fixture(async directory => {
+    const events: string[] = [];
+    const pty = Object.assign(new FakePty(), { _agent: {
+      _useConpty: true, innerPid: 4321, exitCode: undefined as number | undefined,
+      outSocket: { destroyed: false }, inSocket: { destroy: () => events.push("input") },
+      _conoutSocketWorker: { dispose: () => events.push("worker") },
+    } });
+    const exit = pty.kill.bind(pty);
+    pty.kill = () => { events.push("repeated kill"); exit(); };
+    const driver = new ClaudeCodeDriver({ platform: "win32", executable: "claude.exe", reuseProcess: false,
+      ptyFactory: (_file, args, options) => { startup(options, directory, args.at(-1)!); return pty; },
+      stopProcessTree: async () => {
+        pty._agent.exitCode = 1;
+        events.push("native exit");
+        setImmediate(() => {
+          events.push("output closed");
+          pty._agent.outSocket.destroyed = true;
+          exit();
+        });
+        throw new Error("a child exited during taskkill");
+      },
+    });
+    const first = await driver.startInvocation({ prompt: "first", workspace: directory,
+      metadata: { contextMode: "fresh_invocation", contextReason: "test" } });
+    await driver.stopInvocation(first, "terminal");
+    assert.deepEqual(events, ["native exit", "output closed", "input", "worker"]);
+    assert.equal(pty.destroyed, false);
+  }));
+
 test("Claude missing exit confirmation never authorizes replacement or fabricates an exited event", async () => fixture(async (directory) => {
   const pty = new FakePty();
   let starts = 0;

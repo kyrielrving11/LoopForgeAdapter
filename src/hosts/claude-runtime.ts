@@ -10,7 +10,7 @@ import { claudeIsolation, exposeClaudeSkills } from "./claude-isolation.js";
 import { ClaudeExecutionBoundary } from "./claude-execution.js";
 import { captureFixedCapabilities, type FixedCapabilityBackground } from "./fixed-capabilities.js";
 import { renderClaudeHostContext } from "./claude-metadata.js";
-import { windowsPtyNeedsPaste } from "./windows-pty.js";
+import { conptyExited, releaseExitedConpty, windowsPtyNeedsPaste } from "./windows-pty.js";
 
 class ClaudeInvocation implements InvocationHandle {
   readonly invocationId = randomUUID();
@@ -303,9 +303,11 @@ export class ClaudeRuntime {
     const terminal = this.terminal;
     const linux = this.options.platform === "linux";
     if (terminal && (!this.exited || linux)) {
-      try { await this.options.stopProcessTree(terminal.pid); }
-      catch (error) {
-        if (!this.exited) terminal.kill();
+      const ended = () => this.exited || (this.options.platform === "win32" && conptyExited(terminal));
+      try {
+        if (linux || !ended()) await this.options.stopProcessTree(terminal.pid);
+      } catch (error) {
+        if (!ended()) terminal.kill();
         // A single PTY exit cannot substitute for Linux group confirmation.
         if (linux) {
           await this.lifecycle.close();
@@ -318,7 +320,7 @@ export class ClaudeRuntime {
         new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 5000); }),
       ]).finally(() => clearTimeout(timer));
       if (!confirmed) {
-        terminal.kill();
+        if (!ended()) terminal.kill();
         // A missing exit event is not proof the old host is dead. Fail closed;
         // do not start a replacement from a guessed process outcome.
         await this.lifecycle.close();
@@ -328,9 +330,8 @@ export class ClaudeRuntime {
     this.active?.finish(0, reason);
     this.active = undefined;
     this.activePrompt = undefined;
-    // On Windows the PTY worker still owns native handles after the child
-    // exits. Release them as well as confirming process-tree termination.
-    terminal?.destroy?.();
+    if (terminal && !(this.options.platform === "win32" && this.exited && releaseExitedConpty(terminal)))
+      terminal.destroy?.();
     terminal?.dispose?.();
     await this.lifecycle.close();
     this.options.cleanup();

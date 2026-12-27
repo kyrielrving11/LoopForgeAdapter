@@ -174,6 +174,14 @@ the core confirms it by local reference. Handle each disposition explicitly.
 | `waiting_for_idle` | Call `resumeDeferred()` when native actions drain. |
 | `delivered` | The replacement acknowledged the prompt. |
 
+Wait for each request result, including when another arrival rejects.
+The last accepted call can carry the batch prompt if later arrivals fail
+ordering or the core refuses them before storage. A lost or inconsistent
+storage reply retires the old host and closes intake. Inspect the durable
+state and reconcile the last source key before resuming. During operator
+assistance, retry new work after the answer. Exact withdrawals and
+replacements can still wait in the supervisor.
+
 The model can reserve or cancel via `loopforge_defer_restart`. At reservation
 the supervisor requests the live scope from the core over private host
 control. The core uses the same visible inputs and recovery directives as
