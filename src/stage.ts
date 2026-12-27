@@ -1,16 +1,30 @@
+import type { TrustedRequest } from "./request-boundary.js";
+
 /** A trusted runner supplies only the currently open request. The model never
  * selects the step, delivers the next request, or supplies a checkpoint. */
 export interface Stage {
   readonly index: number;
   readonly count: number;
   readonly original: string;
+  /** Issuer-provided boundaries for this request only. On the first step,
+   * start.task is the separate immutable objective. */
+  readonly request?: Omit<TrustedRequest, "original">;
 }
 
 export function validateStage(stage: Stage, start: boolean): void {
   if (!Number.isSafeInteger(stage.count) || !Number.isSafeInteger(stage.index) ||
       stage.index < 1 || stage.index > stage.count || start !== (stage.index === 1) ||
-      typeof stage.original !== "string" || !stage.original.trim())
+      typeof stage.original !== "string" || !stage.original.trim() ||
+      (stage.request !== undefined && (!stage.request || typeof stage.request !== "object" ||
+        "original" in stage.request || (start && stage.request.relation?.kind !== "new"))))
     throw new Error("Invalid stage or launch mode");
+}
+
+export function stageRequest(stage: Stage): TrustedRequest {
+  if (stage.request) return { ...stage.request, original: stage.original };
+  const id = `stage-${stage.index}`;
+  return { sourceKey: { source: "stage-runner", messageId: id, revision: "1" },
+    requestId: id, relation: { kind: "new" }, original: stage.original };
 }
 
 export function stageContract(stage: Stage): string {

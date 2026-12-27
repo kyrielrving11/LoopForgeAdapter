@@ -1,10 +1,10 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { acceptsStageSubmission, stageContract, validateStage, type Stage } from "./stage.js";
+import { acceptsStageSubmission, stageContract, stageRequest, validateStage, type Stage } from "./stage.js";
 import { Handoff, type Incoming, type Work } from "./mcp/handoff.js";
 import { restoreCurrent } from "./mcp/restore.js";
 import { RequestBoundary, type AnswerReceipt, type TrustedRequest } from "./request-boundary.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason, TurnStop } from "./host/contracts.js";
 import { contextReason, label, ToolObserver, type ToolAudit } from "./tool-audit.js";
@@ -110,7 +110,7 @@ export class LoopForgeSupervisor {
   private capabilities: HostCapabilities | undefined;
 
   constructor(options: SupervisorOptions) {
-    this.stage = options.stage && Object.freeze({ ...options.stage });
+    this.stage = options.stage && Object.freeze(structuredClone(options.stage));
     this.host = options.host;
     this.trustedRequests = options.trustedRequests === true;
     this.loopforge = options.loopforge;
@@ -274,7 +274,7 @@ export class LoopForgeSupervisor {
         validateStage(this.stage, tool === "loopforge_start");
         if (this.yielded || this.trustedRequests || !this.capabilities?.controlledHandoff ||
             this.resumeSessionId || args.invocationLost || args.currentUserInstruction !== undefined ||
-            (tool === "loopforge_start" && args.task !== this.stage.original))
+            (tool === "loopforge_start" && !this.stage.request && args.task !== this.stage.original))
           throw new Error("Stage requires isolated controlled delivery");
       }
       if (tool === "loopforge_start" && this.resumeSessionId !== undefined) {
@@ -303,7 +303,12 @@ export class LoopForgeSupervisor {
           await this.handoff.reconnect(this.resumeSessionId);
         }
       } else if (this.trustedRequests) throw new Error("Trusted requests require controlled handoff");
-      const result = await this.loopforge.callTool(tool, args);
+      let result: McpToolResult;
+      if (tool === "loopforge_start" && this.stage?.request) {
+        const loopId = args.loopId === undefined ? randomUUID() : args.loopId;
+        result = await this.loopforge.hostRequest!({ action: "start", loopId,
+          args: { ...args, loopId }, input: stageRequest(this.stage) });
+      } else result = await this.loopforge.callTool(tool, args);
       const classification = classifyLoopForgePromptResult(result);
       if (classification.kind === "error" && classification.code === "lease_conflict") {
         throw new Error("LoopForge lease conflict. Check the active process before retrying. No host was started.");
@@ -335,11 +340,7 @@ export class LoopForgeSupervisor {
             tool === "loopforge_start" ? "start" : invocationLost ? "lost" :
               classification.metadata.contextReason === "recovery_redo" ? "redo" : fresh ? "successor" : "resume");
           if (this.stage && tool === "loopforge_resume") {
-            const id = `stage-${this.stage.index}`;
-            const input = await this.handoff!.receive({
-              sourceKey: { source: "stage-runner", messageId: id, revision: "1" },
-              requestId: id, relation: { kind: "new" }, original: this.stage.original,
-            });
+            const input = await this.handoff!.receive(stageRequest(this.stage));
             prepared = await this.handoff!.prepare(input.submissionHandle, "successor");
           }
           invocation = await this.install(prepared, undefined, this.resumeSessionId);

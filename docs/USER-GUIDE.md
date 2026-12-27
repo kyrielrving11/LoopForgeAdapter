@@ -162,6 +162,23 @@ fresh prompt refused with a transcript ID, retry without `--claude-session-id`.
 | A person can supply missing information | Use `loopforge_operator_assist` for a temporary wait. A `blocked` decision ends the loop. |
 | A submission reply was lost | Check the session receipt, history and external state before repeating actions. |
 
+### Structured staged input from a trusted runner
+
+For the TypeScript supervisor, `stage.original` contains only the current
+request. An optional `stage.request` supplies all other `TrustedRequest`
+fields, including its issuer key, request ID, relation and any named ranges.
+With this option on step one, pass the actual immutable objective as
+`start({ loopId, task })`. The private host channel stores both together
+before starting a host. The first relation must be `new`. A public MCP tool
+cannot set that identity. Without a separate objective, keep the original
+unstructured task intact.
+
+Later steps use the same request fields on resume. Scope, focus and
+inactivity come from the issuer. Neither step number nor a new session
+retires any earlier restriction. Use UTF-16 offsets into the unmodified
+original. Check `view="inputs", select="directory"` for positions and
+display choices, then read exact originals with their local refs.
+
 ## Choose a runtime mode
 
 | Mode | Behavior |
