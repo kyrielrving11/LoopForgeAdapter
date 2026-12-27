@@ -196,6 +196,16 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     await act("restart_held");
     assert.ok(host.starts.at(-1)!.prompt.includes(observation.ref));
     assert.equal(numbers(), "10,10,10,");
+    const r1 = (await read("history", { round: 1 }))[0];
+    const r2 = (await read("current"))[0];
+    const afterRef = r1.observations.find((o: { phase: string }) => o.phase === "after").ref;
+    const comparison = await read("history", { select: "compare",
+      basis: { kind: "observation", ref: observation.ref }, previous: afterRef, current: r2.observations[0].ref });
+    assert.deepEqual(comparison.slice(0, 3).map((x: { item: { phase: string } }) => x.item.phase),
+      ["before", "after", "before"]);
+    assert.equal(comparison[5].fields.configuration, "same");
+    assert.equal(comparison[5].fields.sample, "unknown");
+    assert.equal(numbers(), "10,10,10,", "comparison cannot execute the check");
     await dream({ upsert: [{ id, text: updated }], shelve: [id] });
     const rejected = await act("next", { evaluation: { decision: "complete", memory_patch: {} } });
     const retry = classifyLoopForgeNextResult(rejected.result);

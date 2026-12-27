@@ -179,6 +179,11 @@ retires any earlier restriction. Use UTF-16 offsets into the unmodified
 original. Check `view="inputs", select="directory"` for positions and
 display choices, then read exact originals with their local refs.
 
+The adapter audits the `compare` selector on history reads without copying
+references, sample contents or query text. Use the exact observation refs
+from the core. Ordinary Claude tools do not issue trusted observation records.
+An author can save a permitted note or a reproduction method with Dream.
+
 ## Choose a runtime mode
 
 | Mode | Behavior |
