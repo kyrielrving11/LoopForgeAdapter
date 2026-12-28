@@ -239,11 +239,12 @@ in place. Use the latest returned `submissionHandle` for the next submission.
 An applied MCP Dream defaults to a short receipt and new handle.
 Use `delivery="full"` for an explicit refresh. Inspect the actual result because the core
 can fall back to full delivery. If Claude compacts the conversation, the
-adapter reads the latest `view="current"` between matching handle reads.
-It repeats this on every compact event.
-If it cannot confirm the same held transaction, it stops that recovery
-instead of injecting the old prompt. Compression alone keeps the current
-invocation and round.
+adapter reads the latest `view="current"` index between matching handle reads.
+Each event gets an updated position, notices and read routes. Use
+`select="task"` to review acceptance and constraints, `select="focus"` to locate
+updates and `select="restore"` only when you need the full snapshot.
+Check withdrawn or unresolved inputs before acting. A mismatch stops recovery.
+Compression keeps the current invocation, round and attempt.
 
 A fresh session may still represent the same logical
 round. LoopForge decides these boundaries. Host reuse preserves services and skill availability, not prior dialogue, tool outputs, expanded

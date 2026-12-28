@@ -129,9 +129,15 @@ test(`${platform} ${source} waits for the bridge, pastes once and requires an ex
     const handle = await started;
     assert.equal(handle.sessionId, sessionId);
     assert.equal(pty.writes.length, 2);
-    const compact = await event("SessionStart", { source: "compact" });
-    assert.ok((compact.hookSpecificOutput as { additionalContext: string }).additionalContext.endsWith(prompt));
-    await driver.stopInvocation(handle, "terminal");
+    try {
+      driver.setCompactReader(handle, async () => "verified position");
+      const compact = await event("SessionStart", { source: "compact" });
+      const notice = (compact.hookSpecificOutput as { additionalContext: string }).additionalContext;
+      assert.ok(notice.endsWith("verified position"));
+      assert.ok(!notice.includes(prompt));
+    } finally {
+      await driver.stopInvocation(handle, "terminal");
+    }
     assert.equal(existsSync(config), false);
   } finally {
     pty.kill();
@@ -278,8 +284,12 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
   });
   try {
     const first = await driver.startInvocation({ prompt: "first exact prompt", metadata: { contextMode: "fresh_invocation", contextReason: "test", submissionHandle: "old-handle" }, workspace });
+    driver.setCompactReader(first, async () => "first position");
     firstCompact = await event("SessionStart", "session-old", { source: "compact" });
     const second = await driver.replaceInvocation(first, { prompt: "second exact prompt\nwith newline", metadata: { contextMode: "fresh_invocation", contextReason: "next_round", submissionHandle: "new-handle" }, workspace });
+    const notBound = await event("SessionStart", "session-new", { source: "compact" });
+    assert.equal(notBound.continue, false);
+    driver.setCompactReader(second, async () => "second position");
     nextCompact = await event("SessionStart", "session-new", { source: "compact" });
     assert.equal(starts, 1);
     assert.equal(first.pid, second.pid);
@@ -296,9 +306,9 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
     assert.ok(!context.includes("old-handle"));
     const compactContext = (response: Record<string, unknown> | undefined) =>
       (((response?.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "");
-    assert.ok(compactContext(firstCompact).includes("first exact prompt"));
-    assert.ok(compactContext(nextCompact).includes("second exact prompt\nwith newline"));
-    assert.ok(!compactContext(nextCompact).includes("first exact prompt"));
+    assert.match(compactContext(firstCompact), /first position/);
+    assert.match(compactContext(nextCompact), /second position/);
+    assert.doesNotMatch(compactContext(nextCompact), /first position|exact prompt/);
     assert.ok(!compactContext(nextCompact).includes("new-handle"));
     assert.ok(pty.writes.includes("\x1b[200~second exact prompt\nwith newline\x1b[201~"));
     assert.throws(() => first.write("old input"), /ended/);
@@ -337,7 +347,7 @@ test("controlled delivery fences receipts across compaction even when diagnostic
     invocation = await driver.startInvocation({ workspace, prompt, metadata: { contextMode: "fresh_invocation", contextReason: "test" },
       onDelivered: async () => { await event("PostCompact"); } });
     assert.equal(invocation.takeRetainedPrompt!(), undefined);
-    driver.updatePrompt(invocation, async () => prompt);
+    driver.setCompactReader(invocation, async () => "live index");
     for (const id of ["late", "valid", "before-restore"]) {
       const tool = { tool_name: "mcp__lf__loopforge_next", tool_use_id: id };
       const admission = (await event("PreToolUse", tool)).adapterAdmission as string;
@@ -347,7 +357,7 @@ test("controlled delivery fences receipts across compaction even when diagnostic
       await event("PostToolUse", { ...tool, resultDigest });
       if (id === "before-restore") {
         const response = await event("SessionStart", { source: "compact" });
-        assert.ok(JSON.stringify(response).includes(prompt));
+        assert.match(JSON.stringify(response), /live index/);
       }
       assert.equal(invocation.takeRetainedPrompt!(), id === "valid" ? resultDigest : undefined);
     }
@@ -357,7 +367,7 @@ test("controlled delivery fences receipts across compaction even when diagnostic
   }
 });
 
-test("compact SessionStart restores the current prompt and never replays pre-Dream text on refresh failure", async () => {
+test("compact SessionStart requires a live reader and never replays the initial prompt", async () => {
   const workspace = mkdtempSync(path.join(os.tmpdir(), "loopforge-compact-recovery-"));
   let endpoint!: ClaudeHookEndpoint;
   const event = (hook_event_name: string, session_id: string, rest: Partial<ClaudeHookInput> = {}) =>
@@ -387,13 +397,18 @@ test("compact SessionStart restores the current prompt and never replays pre-Dre
       await event("PostCompact", "native", { compactTrigger, agent_id: "child" });
       await event("PostCompact", "native", { compactTrigger });
     }
+    const unavailable = await event("SessionStart", "native", { source: "compact" });
+    assert.equal(unavailable.continue, false);
+    assert.equal(unavailable.hookSpecificOutput, undefined);
+    driver.setCompactReader(invocation, async () => "work index");
     const compact = await event("SessionStart", "native", { source: "compact" });
     const context = ((compact.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "";
-    assert.ok(context.includes(prompt));
+    assert.ok(!context.includes(prompt));
+    assert.ok(context.includes("work index"));
     assert.match(context, /view=handle/);
     assert.ok(!context.includes("private-loop-id"));
     let reads = 0;
-    driver.updatePrompt(invocation, async () => { reads++; return "current Dream revision"; });
+    driver.setCompactReader(invocation, async () => { reads++; return "current Dream revision"; });
     assert.equal(reads, 0);
     for (let i = 0; i < 2; i++) {
       const reply = await event("SessionStart", "native", { source: "compact" });
@@ -402,13 +417,13 @@ test("compact SessionStart restores the current prompt and never replays pre-Dre
       assert.ok(!text.includes(prompt));
     }
     assert.equal(reads, 2);
-    driver.updatePrompt(invocation, async () => { throw new Error("changed"); });
+    driver.setCompactReader(invocation, async () => { throw new Error("changed"); });
     const failed = await event("SessionStart", "native", { source: "compact" });
     assert.equal(failed.continue, false);
     assert.equal(failed.hookSpecificOutput, undefined);
     await event("SessionStart", "old", { source: "compact" });
     await event("SessionEnd", "native", { reason: "exit" });
-    driver.updatePrompt(invocation, "retired context");
+    driver.setCompactReader(invocation, async () => "retired context");
     const stale = await event("SessionStart", "native", { source: "compact" });
     assert.equal(stale.continue, false);
     await driver.stopInvocation(invocation, "terminal");
@@ -419,10 +434,10 @@ test("compact SessionStart restores the current prompt and never replays pre-Dre
       if (entry.type === "compact") events.push(entry);
     }
     assert.deepEqual(notified, ["auto", "manual"]);
-    assert.deepEqual(events.map(e => e.phase), ["observed", "prepared", "observed", "prepared",
+    assert.deepEqual(events.map(e => e.phase), ["observed", "blocked", "observed", "prepared", "observed", "prepared",
       "observed", "prepared", "observed", "blocked"]);
     assert.ok(!JSON.stringify(events).includes("Dream"));
-    assert.equal(events[1]?.contextUtf8Bytes, Buffer.byteLength(context));
+    assert.equal(events[3]?.contextUtf8Bytes, Buffer.byteLength(context));
   } finally {
     if (invocation) await driver.stopInvocation(invocation, "terminal").catch(() => undefined);
     rmSync(workspace, { recursive: true, force: true });

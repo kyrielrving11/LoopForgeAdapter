@@ -234,9 +234,11 @@ test("independent reads, compaction and committed successors remain distinguisha
     const first = await supervisor.start({ loopId, task: "Private research input" });
     assert.ok(first);
     await dream({ upsert: [{ id: "internal-note", text: "Private research input" }] });
-    await host.compact!();
+    const notice = await host.compact!();
+    assert.doesNotMatch(notice, /Private research input|internal-note/);
+    assert.match(notice, /1 entry.*select=draft/);
     await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory", section: "directory" });
-    await host.compact!();
+    assert.equal(await host.compact!(), notice);
     await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
     assert.equal(await supervisor.pause({ invocation: first, event: { type: "turn_ended", reason: "response_completed" } }), undefined);
     assert.ok(supervisor.activeInvocation && supervisor.activeInvocation !== first);
@@ -304,7 +306,9 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
       { kind: "observation", ref: observation.ref }, { kind: "memory", memoryId: id },
       { kind: "change", ref: changes[0].through },
     ] } });
-    assert.ok(!(await host.compact!()).includes(first));
+    const watching = await host.compact!();
+    assert.ok(!watching.includes(first));
+    assert.match(watching, /section=changes/);
     const changed = await supervisor.receiveRequest(withdrawal, 3);
     assert.equal(changed.disposition, "in_place");
     const corrected = changed.work.prompt;
@@ -319,14 +323,16 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     const anchor = await live(core, loopId);
     for (let i = 0; i < 2; i++) {
       const compact = await host.compact!();
-      for (const marker of [requirement, revoke, first]) assert.ok(compact.includes(marker), marker);
-      assert.ok(!compact.includes(permission));
+      for (const marker of [requirement, revoke, first, permission]) assert.ok(!compact.includes(marker), marker);
+      assert.match(compact, /withdrawals \(1\)/);
+      assert.match(compact, /select=active/);
     }
     assert.deepEqual(await live(core, loopId), anchor);
     assert.ok(host.starts.at(-1)!.prompt.includes(observation.ref));
     assert.equal(numbers(), "10,10,10,");
     const r1 = (await read("history", { round: 1 }))[0];
     const r2 = (await read("current", { select: "restore" }))[0];
+    for (const marker of [requirement, revoke, first]) assert.ok(JSON.stringify(r2).includes(marker), marker);
     const afterRef = r1.observations.find((o: { phase: string }) => o.phase === "after").ref;
     const comparison = await read("history", { select: "compare",
       basis: { kind: "observation", ref: observation.ref }, previous: afterRef, current: r2.observations[0].ref });
@@ -344,7 +350,9 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     assert.ok(!retry.prompt.includes(first));
     assert.equal(numbers(), "10,10,10,10,");
     const after = await host.compact!();
-    assert.ok(after.includes(revoke) && !after.includes(permission) && !after.includes(first));
+    assert.match(after, /Retry pending/);
+    assert.match(after, /withdrawals \(1\)/);
+    for (const marker of [revoke, permission, first, updated]) assert.ok(!after.includes(marker));
     assert.ok(JSON.stringify(await read("memory", { memoryId: id })).includes(updated));
     assert.equal(readFileSync(path.join(project, "one.cjs"), "utf8"), implementation);
     writeFileSync(path.join(project, "two.cjs"), implementation);
@@ -454,7 +462,11 @@ for (const withdrawFirst of [true, false]) test(
         assert.deepEqual(classification.metadata.submissionHandle, await live(core, loopId));
       } else await supervisor.receiveRequest(withdrawal, 2);
       const summary = await host.compact!();
-      assert.ok(summary.includes("FIXTURE_B") && summary.includes(revoke) && !summary.includes(permission));
+      assert.match(summary, /Operator answers/);
+      assert.match(summary, /withdrawals \(1\)/);
+      assert.ok(!summary.includes("FIXTURE_B") && !summary.includes(revoke) && !summary.includes(permission));
+      const details = JSON.stringify(await read("current", { select: "restore" }));
+      assert.ok(details.includes("FIXTURE_B") && details.includes(revoke) && !details.includes(permission));
       assert.equal((await read("history")).length, 0);
     } finally { await close(); }
   });
@@ -570,7 +582,8 @@ test("a withdrawal queued during a compact read prevents release of the supersed
     await revision;
     await assert.rejects(stale(), /inactive invocation/i);
     const current = await host.compact!();
-    assert.ok(current.includes(revoke) && !current.includes(permission));
+    assert.match(current, /withdrawals \(1\)/);
+    assert.ok(!current.includes(revoke) && !current.includes(permission));
     assert.equal(await host.compact!(), current);
   } finally { await close(); }
 });

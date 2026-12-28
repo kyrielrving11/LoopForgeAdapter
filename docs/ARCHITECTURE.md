@@ -60,7 +60,7 @@ MCP configuration. They do not pass through the LoopForge client.
 | `same_round_retry` (L0) | Deliver the exact result to the current native session |
 | New `fresh_invocation` boundary (L2) | Withhold the result from the old invocation and start a clean native session |
 | Held L2 prompt redelivery | Refresh the same session when the session and round still match and no submission receipt is present |
-| Applied Dream with effect-only delivery | Forward the receipt and invalidate the previous compact-recovery prompt |
+| Applied Dream with effect-only delivery | Forward the receipt and bind compact recovery to the new version |
 | Terminal result | Stop the host and print the result for the operator |
 | Error or invalid envelope | Deliver the original result; do not invent a context transition |
 
@@ -130,14 +130,20 @@ temporary files. Claude and external services retain their own storage
 behavior; the adapter does not copy or replay their transcripts.
 
 Each native compact event checks the active supervisor, native session,
-workspace and live handle. The adapter reads `current` on one visible branch
-and snapshot, checks complete coverage and verifies handle and owner again.
-The assembled round, attempt and `work.deliveryRef` must match both live
+workspace and live handle. The adapter reads the default `current` index on
+one visible branch and snapshot, checks complete coverage and verifies the
+handle and owner again. The branch, held ID, round, attempt and
+`work.deliveryRef` must match both live
 handle reads, including the canonical `workDeliveryRef` when a shorter
 prompt was last sent. A queued input invalidates a recovery in progress
 before the core can rotate its handle. The next read uses the revised work.
 A changed version, unsupported view or missing fragment stops recovery.
-An effect-only Dream updates the expected handle. No restore body is cached.
+An effect-only Dream updates the expected handle. The host binds a fresh
+`setCompactReader` callback at each change of work version. It cannot use a
+cached prompt as the hook reply. The hook formats a position, counts and
+conditional read routes from an allowlist. Full input text, summaries, notes,
+command results and unknown fields stay out of its reply. The model can
+request a complete snapshot with `view="current", select="restore"`.
 
 The supervised MCP connection supplies work instructions for the tools the
 model can call. The supervisor owns startup and resume. The stdio client

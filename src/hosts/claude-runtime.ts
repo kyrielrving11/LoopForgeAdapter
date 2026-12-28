@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HeldPrompt, HostEvent, InvocationHandle, InvocationInput, InvocationStopReason, TurnEnd, TurnStop } from "../host/contracts.js";
+import type { CompactReader, HostEvent, InvocationHandle, InvocationInput, InvocationStopReason, TurnEnd, TurnStop } from "../host/contracts.js";
 import type { PtyFactory, PtyProcess, StopProcessTree } from "./claude.js";
 import { ClaudeLifecycleServer, claudePromptHash, type ClaudeHookInput } from "./claude-lifecycle.js";
 import { claudeIsolation, exposeClaudeSkills } from "./claude-isolation.js";
@@ -126,7 +126,7 @@ export class ClaudeRuntime {
   private expected: ExpectedSession | undefined;
   private delivery: ExpectedPromptDelivery | undefined;
   private workspace = "";
-  private activePrompt: HeldPrompt | undefined;
+  private compactReader: CompactReader | undefined;
   private directory: string | undefined;
   private exited = false;
   private exitResolve!: () => void;
@@ -142,10 +142,10 @@ export class ClaudeRuntime {
   owns(handle: InvocationHandle): boolean { return this.handles.has(handle); }
   isCurrent(handle: InvocationHandle): boolean { return handle === this.active; }
 
-  updatePrompt(handle: InvocationHandle, prompt: HeldPrompt): void {
+  setCompactReader(handle: InvocationHandle, read: CompactReader): void {
     if (!this.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
-    if (typeof prompt === "string" && !prompt.trim()) throw new Error("Held LoopForge prompt must not be empty");
-    this.activePrompt = prompt;
+    if (typeof read !== "function") throw new Error("Compact recovery requires a live reader");
+    this.compactReader = read;
   }
 
   hasCurrentCapabilities(): boolean {
@@ -174,7 +174,7 @@ export class ClaudeRuntime {
       throw new Error("Claude resume session ID must not be empty");
     }
     this.workspace = path.resolve(input.workspace);
-    this.activePrompt = input.onDelivered ? undefined : input.prompt;
+    this.compactReader = undefined;
     this.resumeSessionId = input.resumeSessionId;
     try {
       this.fixedCapabilities = captureFixedCapabilities(this.options.capabilityFiles);
@@ -266,7 +266,7 @@ export class ClaudeRuntime {
     old.finish(0, "fresh_invocation");
     await this.pastePrompt(input.prompt);
     await delivered;
-    this.activePrompt = input.onDelivered ? undefined : input.prompt;
+    this.compactReader = undefined;
     next.push({ type: "diagnostic", message: `Reused Claude process ${next.pid}; confirmed a new session ${next.sessionId} and exact prompt delivery.` });
     return next;
   }
@@ -323,7 +323,7 @@ export class ClaudeRuntime {
     }
     this.active?.finish(0, reason);
     this.active = undefined;
-    this.activePrompt = undefined;
+    this.compactReader = undefined;
     if (terminal && !(this.options.platform === "win32" && this.exited && releaseExitedConpty(terminal)))
       terminal.destroy?.();
     terminal?.dispose?.();
@@ -407,19 +407,15 @@ export class ClaudeRuntime {
           invocation.push({ type: "compact", sequence, phase: "blocked" });
           return { continue: false, stopReason };
         };
-        const held = this.activePrompt;
-        if (!held) return block("LoopForge recovery is not ready");
-        let restored = held;
-        if (typeof held === "function") {
-          let prompt: string | undefined;
-          try { prompt = await held(); } catch { /* No stale fallback. */ }
-          if (!prompt?.trim() || this.active !== invocation || this.activePrompt !== held ||
-              this.retiring || this.exited || this.expected || this.delivery) {
-            return block("Cannot confirm the current LoopForge prompt after compaction");
-          }
-          restored = prompt;
+        const read = this.compactReader;
+        if (!read) return block("LoopForge recovery is not ready");
+        let notice: string | undefined;
+        try { notice = await read(); } catch { /* No stale fallback. */ }
+        if (!notice?.trim() || this.active !== invocation || this.compactReader !== read ||
+            this.retiring || this.exited || this.expected || this.delivery) {
+          return block("Cannot confirm the current LoopForge work after compaction");
         }
-        const additionalContext = `LoopForge compact recovery. Resume from current work. Read loopforge_status(loopId, view=handle) before writing.\n\n${restored}`;
+        const additionalContext = "LoopForge compact recovery. Read loopforge_status(loopId, view=handle) before writing.\n" + notice;
         invocation.push({ type: "compact", sequence, phase: "prepared", contextUtf8Bytes: Buffer.byteLength(additionalContext) });
         return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } };
       }

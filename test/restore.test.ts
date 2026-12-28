@@ -5,15 +5,18 @@ import type { LoopForgeMcpClient } from "../src/mcp/bridge.js";
 
 const handle = { sessionId: "s", roundId: "r", transactionId: "t" };
 const loopId = "compact";
-const current = { ok: true, loopId, version: 3, view: "current", select: "restore", purpose: "restore", event: "read",
-  snapshotRef: "v", scope: "visible_branch", branchId: "root", gaps: [] };
+const current = { ok: true, loopId, version: 3, view: "current", purpose: "read", event: "read",
+  snapshotRef: "1".repeat(64), scope: "visible_branch", branchId: "root", gaps: [] };
 const plan = "a".repeat(64);
 const live = { ok: true, loopId, view: "handle", round: 2, attempt: 1, status: "running",
+  sessionId: handle.sessionId, heldId: "held", branchId: current.branchId,
   workDeliveryRef: plan, submissionHandle: handle };
-const work = { acceptance: { task: "Review", hard_constraints: ["Keep data"], success_criteria: [] },
-  deliveryRef: plan, memory: "0 entries", unresolvedInputs: [], withdrawals: [], read: ["inputs"] };
-const held = { heldId: "held", round: 2, attempt: 1, status: "running", observations: [],
-  active: [], retired: [], unresolved: [], work };
+const work = { forOrientationOnly: true, deliveryRef: plan,
+  selected: 0, updated: 0, continuingParts: 1, revalidationParts: 0, hardConstraints: 1,
+  withdrawals: 0, unresolved: 0, retired: 0, scoped: false, relay: false, answers: 0, handoff: false,
+  retryPending: false, restored: false, heldDreams: 1, memoryEntries: 2, pendingChanges: 0,
+  read: { restore: { loopId, view: "current", select: "restore" } } };
+const held = { heldId: live.heldId, round: 2, attempt: 1, status: "running", work };
 const row = JSON.stringify(held);
 function client(change: object = {}, replacement?: object, finalHandle = {}): LoopForgeMcpClient {
   let checked = false;
@@ -23,6 +26,7 @@ function client(change: object = {}, replacement?: object, finalHandle = {}): Lo
     async callTool(name, args) {
       assert.equal(name, "loopforge_status");
       assert.equal(args.loopId, loopId);
+      assert.equal(args.select, undefined);
       const payload = args.view === "handle" ? { ...live, ...(checked ? finalHandle : {}) } :
         replacement ? { ...current, coverage: "complete", items: [replacement] } :
         args.cursor === undefined ? { ...current, nextCursor: "next", coverage: "partial",
@@ -36,38 +40,48 @@ function client(change: object = {}, replacement?: object, finalHandle = {}): Lo
 }
 
 test("compact reads a contiguous current snapshot, rejects wrong views, gaps and switched versions", async () => {
-  assert.match(await restoreCurrent(client(), loopId, handle), /Keep data/);
-  for (const change of [{ view: "session" }, { snapshotRef: "other" }, { branchId: "other" },
+  const notice = await restoreCurrent(client(), loopId, handle);
+  assert.match(notice, /round 2 · attempt 1/);
+  assert.match(notice, /select=task/);
+  assert.match(notice, /select=draft/);
+  assert.match(notice, /select=restore/);
+  for (const change of [{ view: "session" }, { snapshotRef: "2".repeat(64) }, { branchId: "other" },
+    { select: "restore" }, { purpose: "restore" }, { select: "focus" },
     { coverage: "partial" }, { gaps: ["unknown"] }, { nextCursor: "next" },
     { items: [{ fragment: { index: 0, offset: 12, json: row.slice(13), final: true } }] }])
     await assert.rejects(restoreCurrent(client(change), loopId, handle));
 });
 
-test("compact explains inactive, unresolved and prior-branch inputs only when applicable", async () => {
+test("compact whitelists notices and read routes without copying any source body", async () => {
   const plain = await restoreCurrent(client(), loopId, handle);
-  assert.doesNotMatch(plain, /review only|prior-branch|Verify unresolved/);
-  const restored = await restoreCurrent(client({}, {
-    ...held, active: [{ localRef: "a", text: "earlier draft", scope: "request", inactiveBy: "b" }],
-    priorBranch: [{ localRef: "p", text: "prior limit", requiresRevalidation: true }],
-    unresolved: ["c"], work: { ...work, unresolvedInputs: [{ localRef: "c", original: "uncertain" }] },
+  assert.doesNotMatch(plain, /review only|prior-branch|Verify unresolved|withdrawals|Retry pending|answers/);
+  const privateText = "DO_NOT_FORWARD".repeat(10_000);
+  const notice = await restoreCurrent(client({}, {
+    ...held, active: [{ text: privateText }], observations: [privateText],
+    work: { ...work, acceptance: { task: privateText }, memory: privateText, unknown: privateText,
+      revalidationParts: 1, unresolved: 1, withdrawals: 1, retired: 1, scoped: true,
+      answers: 1, relay: true, handoff: true, retryPending: true, pendingChanges: 1 },
   }), loopId, handle);
-  for (const word of ["review only", "prior-branch", "Verify unresolved", "earlier draft", "prior limit", "uncertain"])
-    assert.ok(restored.includes(word));
+  for (const word of ["review only", "prior-branch", "Verify unresolved", "withdrawals (1)",
+    "Operator answers", "relay", "select=handoff", "Retry pending", "section=changes"])
+    assert.ok(notice.includes(word));
+  assert.doesNotMatch(notice, /DO_NOT_FORWARD|transactionId|snapshotRef|deliveryRef/);
+  assert.ok(Buffer.byteLength(notice) < 1300);
 });
 
-test("compact binds the complete row to the live work on both sides of the read", async () => {
+test("compact binds the work index to the live version before and after reading", async () => {
   for (const replacement of [
-    { ...held, round: 3 }, { ...held, attempt: 2 }, { ...held, active: undefined },
+    { ...held, round: 3 }, { ...held, attempt: 2 }, { ...held, heldId: "another" },
     { ...held, work: { ...work, deliveryRef: "b".repeat(64) } },
-    { ...held, work: { ...work, forOrientationOnly: true } },
-    { ...held, work: { ...work, acceptance: null } },
+    { ...held, work: { ...work, forOrientationOnly: false } },
+    { ...held, work: { ...work, read: null } },
     { ...held, work: { ...work, withdrawals: undefined } },
-    { ...held, work: { ...work, memory: undefined } },
-    { ...held, priorBranch: [{ localRef: "old", text: "prior" }] },
-    { ...held, unresolved: ["missing"] },
-    { ...held, unresolved: ["a"], work: { ...work, unresolvedInputs: [{ localRef: "b", original: "extra" }] } },
+    { ...held, work: { ...work, memoryEntries: -1 } },
+    { ...held, work: { ...work, hardConstraints: "malformed" } },
+    { ...held, work: { ...work, restored: 0 } },
   ]) await assert.rejects(restoreCurrent(client({}, replacement), loopId, handle));
   for (const final of [{ workDeliveryRef: "b".repeat(64) }, { workDeliveryRef: null },
-    { attempt: 2 }, { round: 3 }, { view: "session" }])
+    { attempt: 2 }, { round: 3 }, { view: "session" }, { branchId: "other" },
+    { heldId: "new" }, { sessionId: "another" }])
     await assert.rejects(restoreCurrent(client({}, undefined, final), loopId, handle));
 });

@@ -52,9 +52,12 @@ test("a structured first request is atomic, and later scope changes preserve unc
           assert.equal(original.status, "inactive_request");
           assert.ok(dir.items[0].display.some((d: { form: string }) => d.form === "pointer"));
           const restored = await host.compact!();
-          assert.match(restored, /inactiveBy parts are for review only/);
-          assert.ok(restored.includes(rule) && restored.includes("Unscoped attribution ban."));
-          assert.ok(restored.includes(second));
+          assert.match(restored, /Inactive and reference parts are for review only/);
+          for (const original of [rule, "Unscoped attribution ban.", first, second, task]) {
+            assert.ok(!restored.includes(original));
+          }
+          const full = await core.callTool("loopforge_status", { loopId, view: "current", select: "restore" });
+          for (const text of [rule, "Unscoped attribution ban.", second]) assert.ok(JSON.stringify(full).includes(text));
         }
         const commit = await run.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
           evaluation: { decision: index === 1 ? "continue" : "complete", memory_patch: {},

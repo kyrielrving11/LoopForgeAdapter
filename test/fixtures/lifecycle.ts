@@ -134,9 +134,8 @@ export class ControlledHost extends ScriptedHost {
     await input.onDelivered(next);
     return next;
   }
-  updatePrompt(_: InvocationHandle, prompt: import("../../src/host/contracts.js").HeldPrompt) {
-    assert.equal(typeof prompt, "function");
-    this.compact = prompt as () => Promise<string>;
+  setCompactReader(_: InvocationHandle, read: import("../../src/host/contracts.js").CompactReader) {
+    this.compact = read;
   }
 }
 

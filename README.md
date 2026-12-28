@@ -80,7 +80,9 @@ that boundary from the submitted `next_context` and loop state. A full Dream,
 an operator answer or a `next` redelivery can retain the held prompt's L2
 label. These refresh the prompt in the current session. Rejection count
 never forces a new session. Choose a fresh successor with `continue` and `next_context="fresh_invocation"`.
-Each native compact event triggers a fresh read of current work.
+Each native compact event reads a fresh work index. The adapter returns the
+round, attempt, relevant notices and lookup routes. Use `view="current"` with
+`select="task"` for acceptance or `select="restore"` for the full working snapshot.
 
 Startup and replacement also wait for Claude's `UserPromptSubmit` hook to
 confirm the exact prompt digest. Tools stay closed until confirmation; a
@@ -125,7 +127,7 @@ explicit `--claude-session-id` resume keeps that native transcript. Round facts
 come from LoopForge's current prompt and live schemas. The adapter keeps structured
 metadata for routing but exposes only a fixed host-boundary note to the model;
 the initial note excludes handles, IDs and dynamic round metadata.
-After compaction the host separately supplies the verified current work. Host reuse
+After compaction the host separately supplies the verified work index. Host reuse
 does not preserve implicit model habits or guarantee KV/prefix cache hits.
 
 For selected static skill/tool documentation, repeat `--capability-file FILE`.

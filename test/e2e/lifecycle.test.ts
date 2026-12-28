@@ -470,8 +470,10 @@ test("controlled fresh successor and L1 continuation, compact reads, stale peer 
     await supervisor.start({ loopId, task: "Continue the unfinished analysis." });
     const first = await live(core, loopId);
     const oldCompact = host.compact!;
-    assert.match(await oldCompact(), /unfinished analysis/);
-    assert.match(await oldCompact(), /unfinished analysis/);
+    const before = await oldCompact();
+    assert.doesNotMatch(before, /unfinished analysis/);
+    assert.match(before, /select=task/);
+    assert.equal(await oldCompact(), before);
     assert.deepEqual(await live(core, loopId), first);
     const previous = (await request({ action: "inspect", loopId })).control as Record<string, unknown>;
     drop = true;
@@ -498,7 +500,9 @@ test("controlled fresh successor and L1 continuation, compact reads, stale peer 
     const submit = await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: second,
       evaluation: { decision: "continue", next_context: "same_invocation", output_summary: "Incomplete analysis.", memory_patch: {} } });
     assert.equal(submit.kind, "deliver");
-    assert.match(await host.compact!(), /unfinished analysis/);
+    const current = await host.compact!();
+    assert.doesNotMatch(current, /unfinished analysis|Incomplete analysis/);
+    assert.match(current, /select=handoff/);
     assert.equal(host.starts.length, 2);
     assert.deepEqual((await inspect(project, loopId)).rounds, [1, 2]);
   } finally {
@@ -564,7 +568,11 @@ test("controlled cold recovery persists generation and original reason across di
     assert.equal(state.cause, "lost");
     assert.equal(state.originalReason, "agent_continuation");
     assert.equal(host.starts[0]!.metadata.contextReason, "invocation_recovery");
-    assert.match(await host.compact!(), /working draft/);
+    const notice = await host.compact!();
+    assert.match(notice, /select=task/);
+    assert.doesNotMatch(notice, /working draft/);
+    assert.match(JSON.stringify(await next.callTool("loopforge_status", {
+      loopId, view: "current", select: "task" })), /working draft/);
     assert.deepEqual((await inspect(project, loopId)).rounds, [1]);
   } finally {
     await first.stop().catch(() => undefined);

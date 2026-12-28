@@ -281,7 +281,7 @@ export class LoopForgeSupervisor {
         claudeResumeRequested: this.resumeSessionId !== undefined,
       });
       if (this.capabilities?.controlledHandoff) {
-        if (!this.loopforge.enableHosting || !this.loopforge.hostRequest || !this.host.updatePrompt)
+        if (!this.loopforge.enableHosting || !this.loopforge.hostRequest || !this.host.setCompactReader)
           throw new Error("Controlled delivery requires host control and compact recovery");
         await this.loopforge.enableHosting();
         if (tool === "loopforge_resume") {
@@ -415,20 +415,21 @@ export class LoopForgeSupervisor {
   }
 
   private refresh(invocation: InvocationHandle, version: unknown): void {
-    const owner = this.handoff!;
-    owner.track(version);
-    const expected = owner.held;
-    this.host.updatePrompt!(invocation, () => this.runExclusive(async () => {
-      if (invocation !== this.active || this.handoff !== owner || owner.held !== expected)
+    const owner = this.handoff;
+    owner?.track(version);
+    const expected = owner?.held ?? version;
+    const loopId = owner?.loopId ?? this.activeLoopId;
+    this.host.setCompactReader?.(invocation, () => this.runExclusive(async () => {
+      if (invocation !== this.active || this.handoff !== owner || (owner && owner.held !== expected) ||
+          !loopId || loopId !== this.activeLoopId || !isHandle(expected) || expected.sessionId !== this.activeSessionId)
         throw new Error("Compact from an inactive invocation");
-      if (owner.hasQueuedInput) throw new Error("Pending input before compact recovery");
-      await owner.verify(invocation);
-      const prompt = await restoreCurrent(this.compactClient(invocation), owner.loopId, expected);
-      await owner.verify(invocation);
-      // Intake is announced synchronously, but cannot rotate the handle
-      // until this read releases the supervisor queue.
-      if (owner.hasQueuedInput) throw new Error("Pending input superseded compact recovery");
-      return prompt;
+      if (owner?.hasQueuedInput) throw new Error("Pending input before compact recovery");
+      await owner?.verify(invocation);
+      const notice = await restoreCurrent(this.compactClient(invocation), loopId, expected);
+      await owner?.verify(invocation);
+      // Intake is announced synchronously but rotates the handle after this read releases the queue.
+      if (owner?.hasQueuedInput) throw new Error("Pending input superseded compact recovery");
+      return notice;
     }));
   }
 
@@ -482,16 +483,19 @@ export class LoopForgeSupervisor {
 
   private async startHost(prompt: string, metadata: Record<string, unknown>, resumeSessionId?: string): Promise<InvocationHandle> {
     const control = await this.openControl();
+    let invocation: InvocationHandle | undefined;
     try {
-      const invocation = await this.host.startInvocation(this.inputFor(prompt, metadata, control, resumeSessionId));
+      invocation = await this.host.startInvocation(this.inputFor(prompt, metadata, control, resumeSessionId));
       this.active = invocation;
       this.activeControl = control.server;
       this.activeControlEndpoint = control.endpoint;
       this.activeSessionId = this.sessionIdFrom(metadata);
       this.activeLoopId = this.loopIdFrom(metadata);
+      this.refresh(invocation, metadata.submissionHandle);
       return invocation;
     } catch (error) {
-      await control.server.close().catch(() => undefined);
+      if (invocation) await this.retire(invocation, "adapter_error", control.server);
+      else await control.server.close().catch(() => undefined);
       throw error;
     }
   }
@@ -550,25 +554,11 @@ export class LoopForgeSupervisor {
 
   private async applyAgentDecision(current: InvocationHandle, decision: BridgeCallResult): Promise<AgentToolResult> {
     switch (decision.kind) {
-      case "dream_effect": {
-        const { handle } = decision;
-        if (this.handoff) {
-          this.refresh(current, handle);
-          return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
-        }
-        this.host.updatePrompt?.(current, () => this.runExclusive(async () => {
-          if (this.active !== current || !this.activeLoopId || this.activeSessionId !== handle.sessionId) {
-            throw new Error("Dream belongs to an inactive invocation");
-          }
-          return restoreCurrent(this.compactClient(current), this.activeLoopId, handle);
-        }));
+      case "dream_effect":
+        this.refresh(current, decision.handle);
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
-      }
       case "forward":
-        if (decision.classification) {
-          if (this.handoff) this.refresh(current, decision.classification.metadata.submissionHandle);
-          else this.host.updatePrompt?.(current, decision.classification.prompt);
-        }
+        if (decision.classification) this.refresh(current, decision.classification.metadata.submissionHandle);
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       case "error":
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
@@ -583,8 +573,7 @@ export class LoopForgeSupervisor {
         } };
       case "same_invocation":
       case "same_round_retry":
-        if (this.handoff) this.refresh(current, decision.classification.metadata.submissionHandle);
-        else this.host.updatePrompt?.(current, decision.classification.prompt);
+        this.refresh(current, decision.classification.metadata.submissionHandle);
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       case "terminal":
         this.requests = undefined;
@@ -602,7 +591,6 @@ export class LoopForgeSupervisor {
         }
         if (this.host.replaceInvocation && this.activeControl && this.activeControlEndpoint) {
           try {
-            this.host.updatePrompt?.(current, decision.classification.prompt);
             const replacement = await this.host.replaceInvocation(current, this.inputFor(
               decision.classification.prompt, decision.classification.metadata,
               { server: this.activeControl, endpoint: this.activeControlEndpoint },
@@ -610,10 +598,11 @@ export class LoopForgeSupervisor {
             this.active = replacement;
             this.activeSessionId = this.sessionIdFrom(decision.classification.metadata);
             this.activeLoopId = this.loopIdFrom(decision.classification.metadata);
+            this.refresh(replacement, decision.classification.metadata.submissionHandle);
             return { kind: "handoff", previousInvocationId: current.invocationId,
               replacementInvocationId: replacement.invocationId, result: decision.result };
           } catch (error) {
-            await this.retire(current, "adapter_error");
+            await this.retire(this.active ?? current, "adapter_error");
             return this.failDelivery(decision.classification.metadata, error);
           }
         }

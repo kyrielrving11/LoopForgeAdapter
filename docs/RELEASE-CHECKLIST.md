@@ -50,7 +50,7 @@ Check startup and compaction separately.
 - At startup, resume and replacement, the `SessionStart` note excludes handles,
   IDs, guidance, round facts and changing boundary labels. The supervisor keeps
   the structured metadata needed for routing.
-- On compact, verify that the hook receives the current held work and that the
+- On compact, verify that the hook receives a fresh index without task or memory bodies and that the
   handle and execution owner match before and after the read. Check a second
   compact after a Dream or trusted withdrawal. Refuse changed snapshots.
 - Check that lifecycle actions and the private control channel stay outside the model's tools.

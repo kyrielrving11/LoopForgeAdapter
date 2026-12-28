@@ -10,7 +10,7 @@ import { ClaudeRuntime } from "./claude-runtime.js";
 import { stopLinuxProcessGroup } from "./linux-process-group.js";
 import { captureFixedCapabilities } from "./fixed-capabilities.js";
 import type {
-  HeldPrompt,
+  CompactReader,
   HostCapabilities,
   HostDriver,
   InvocationBridgeConfig,
@@ -283,9 +283,9 @@ export class ClaudeCodeDriver implements HostDriver {
     return this.runtime.beginToolCall(name, admission);
   }
 
-  updatePrompt(handle: InvocationHandle, prompt: HeldPrompt): void {
+  setCompactReader(handle: InvocationHandle, read: CompactReader): void {
     if (!this.runtime?.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
-    this.runtime.updatePrompt(handle, prompt);
+    this.runtime.setCompactReader(handle, read);
   }
 
   async stopInvocation(handle: InvocationHandle, reason: InvocationStopReason): Promise<void> {

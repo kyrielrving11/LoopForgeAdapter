@@ -35,8 +35,10 @@ disconnect or reset its internal state.
 `providerCacheTelemetry` is false: no provider cache metric is collected.
 
 On startup, resume or replacement, the `SessionStart` hook returns a
-fixed host-boundary note. The separate compact hook path reads the current
-held work again and requires matching handles, snapshot and execution owner.
+fixed host-boundary note. The compact hook calls the active `setCompactReader`
+callback for a verified work index. Each read requires matching handles,
+a consistent snapshot and a live execution owner. An absent reader blocks
+the hook. Startup prompts cannot serve as a recovery response.
 The startup note marks
 prior conversation unavailable for a clean session and available when resuming
 the exact existing Claude transcript. On startup and clear, a fixed transport
