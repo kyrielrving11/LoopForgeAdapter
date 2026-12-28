@@ -87,6 +87,9 @@ test("a trusted opening and later revisions leave round length and conversation 
     assert.equal(directory[0].origin, "operator");
     assert.equal((await read("inputs", { select: "read", refs: [directory[0].localRef] }))[0].original, original);
     assert.equal((await read("inputs", { select: "initial" }))[0].task, task);
+    const declared = (await read("current", { select: "task" }))[0].task;
+    assert.equal(declared.initial.task, task);
+    assert.equal(declared.requirements[0].localRef, directory[0].localRef);
     const prior = await live(core, loopId);
     const help = await supervisor.handleAgentToolCall("loopforge_status", { view: "help", topic: "memory" });
     assert.match(JSON.stringify(help.result.content), /watch/);
@@ -96,6 +99,9 @@ test("a trusted opening and later revisions leave round length and conversation 
 
     assert.equal((await supervisor.receiveRequest(trace, 1)).incoming.status, "stored");
     assert.equal((await supervisor.receiveRequest(withdrawal, 2)).incoming.status, "stored");
+    const revised = (await read("current", { select: "task" }))[0].task;
+    assert.notEqual(revised.revision, declared.revision);
+    assert.equal(revised.withdrawn.length, 1);
     assert.equal((await read("inputs", { select: "directory" })).length, 3);
     assert.deepEqual((await inspect(project, loopId)).rounds, []);
     assert.equal((await act("restart_held")).kind, "handoff");
