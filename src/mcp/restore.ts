@@ -36,7 +36,7 @@ export async function restoreCurrent(client: LoopForgeMcpClient, loopId: string,
   if (!Array.isArray(views) || !views.includes("current") || !views.includes("handle"))
     throw new Error("Missing current/handle read capabilities");
   const status = async (view: string, cursor?: string) => singleObject(
-    await client.callTool("loopforge_status", { loopId, view, ...(cursor ? { cursor } : {}) }));
+    await client.callTool("loopforge_status", { loopId, view, ...(view === "current" && { select: "restore" }), ...(cursor ? { cursor } : {}) }));
   const verify = async () => {
     const live = await status("handle");
     if (live?.ok !== true || live.view !== "handle" || live.loopId !== loopId || live.status !== "running" ||
@@ -51,7 +51,7 @@ export async function restoreCurrent(client: LoopForgeMcpClient, loopId: string,
   let row: unknown, json = "";
   do {
     const page = await status("current", cursor);
-    if (page?.ok !== true || page.loopId !== loopId || page.view !== "current" || "select" in page ||
+    if (page?.ok !== true || page.loopId !== loopId || page.view !== "current" || page.select !== "restore" ||
         page.version !== 3 || page.purpose !== "restore" || page.event !== "read" ||
         page.scope !== "visible_branch" || typeof page.snapshotRef !== "string" || !page.snapshotRef ||
         typeof page.branchId !== "string" || !page.branchId ||

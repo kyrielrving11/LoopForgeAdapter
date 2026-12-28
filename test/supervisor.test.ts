@@ -549,7 +549,7 @@ for (const mode of ["held", "changed", "paused", "mismatch", "retired"] as const
     const loopforge = new FakeLoopForge([
       held("old", original), receipt,
       { content: [json({ ...pointer, status: mode === "paused" ? "paused" : "running", submissionHandle: mode === "changed" ? original : current })] },
-      { content: [json({ view: "current", version: 3, purpose: "restore", event: "read", scope: "visible_branch",
+      { content: [json({ view: "current", version: 3, select: "restore", purpose: "restore", event: "read", scope: "visible_branch",
         snapshotRef: "s", branchId: "b", gaps: [], coverage: "complete", items: [{ heldId: "h", status: "running",
           ...version, active: [], retired: [], unresolved: [], observations: [],
           work: { acceptance: { task: "hold", hard_constraints: [], success_criteria: [] },
@@ -571,7 +571,7 @@ for (const mode of ["held", "changed", "paused", "mismatch", "retired"] as const
       assert.equal(host.starts.length, 1);
       assert.deepEqual(loopforge.arguments.slice(2), mode === "retired" ? [] : [
         { loopId, view: "handle" },
-        ...(mode === "held" || mode === "mismatch" ? [{ loopId, view: "current" }, { loopId, view: "handle" }] : []),
+        ...(mode === "held" || mode === "mismatch" ? [{ loopId, view: "current", select: "restore" }, { loopId, view: "handle" }] : []),
       ]);
     } finally { await supervisor.stop(); }
   }));

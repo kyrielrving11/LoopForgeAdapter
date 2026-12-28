@@ -5,7 +5,7 @@ import type { LoopForgeMcpClient } from "../src/mcp/bridge.js";
 
 const handle = { sessionId: "s", roundId: "r", transactionId: "t" };
 const loopId = "compact";
-const current = { ok: true, loopId, version: 3, view: "current", purpose: "restore", event: "read",
+const current = { ok: true, loopId, version: 3, view: "current", select: "restore", purpose: "restore", event: "read",
   snapshotRef: "v", scope: "visible_branch", branchId: "root", gaps: [] };
 const plan = "a".repeat(64);
 const live = { ok: true, loopId, view: "handle", round: 2, attempt: 1, status: "running",

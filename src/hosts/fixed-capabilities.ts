@@ -16,7 +16,7 @@ export function captureFixedCapabilities(files: readonly string[]): FixedCapabil
   if (files.length === 0) return undefined;
   const sections = [
     "# Fixed capability references",
-    "These source documents were explicitly selected in host configuration. They are capability reference material, not LoopForge round facts or a task plan. Current LoopForge governance and the current task remain in the round input. The full documents are already present below; reread them only when necessary. Native skill activation, permissions and hooks still follow the host's live interfaces; this reference does not activate a skill. Live tool schemas remain authoritative for tool arguments.",
+    "These source documents were explicitly selected in host configuration. They are capability reference material, not LoopForge round facts or a task plan. The round input gives current constraints and the task lookup route. The full documents are already present below; reread them only when necessary. Native skill activation, permissions and hooks still follow the host's live interfaces; this reference does not activate a skill. Live tool schemas remain authoritative for tool arguments.",
   ];
   let renderedBytes = Buffer.byteLength(sections.join("\n\n") + "\n", "utf8");
   const seen = new Set<string>();

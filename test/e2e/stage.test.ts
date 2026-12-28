@@ -31,7 +31,9 @@ test("a structured first request is atomic, and later scope changes preserve unc
         else await run.resume({ loopId, invocationLost: false });
         assert.equal(host.starts.length, 1);
         const prompt = host.starts[0]!.prompt;
-        for (const text of [task, rule, "Unscoped attribution ban."]) assert.ok(prompt.includes(text), text);
+        assert.equal(prompt.includes(task), index === 1);
+        assert.match(prompt, /select=task/);
+        for (const text of [rule, "Unscoped attribution ban."]) assert.ok(prompt.includes(text), text);
         assert.equal(prompt.includes(second), index === 2);
         assert.equal(prompt.includes(body), index === 1);
         const read = async (q: object) => {
