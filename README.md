@@ -65,6 +65,18 @@ From the adapter checkout, `npm install -g .` makes `loopforge-adapter` availabl
 command. This repository is prepared for source installation; it does not
 assert that `loopforge-adapter` is published on npm.
 
+## Work tools
+
+Claude uses `loopforge_status` for reads, `loopforge_next` to submit,
+`loopforge_dream` to save memory in the open round and `loopforge_checkpoint`
+to save the workspace. With no memory changes, an evaluation can omit
+`memory_patch`. Use the history view with `select="timeline"` for earlier rounds.
+
+Use `--unattended` when nobody can answer. This disables operator requests and
+stdin forwarding. With a readable input channel, the interactive CLI also
+offers `loopforge_operator_assist`. Embedded hosts opt in with
+`operatorAvailable: true`. Standalone LoopForge retains audit and explain.
+
 ## Context and runtime
 
 | Mode | Fresh invocation | Host and ordinary MCP services |

@@ -50,7 +50,10 @@ MCP configuration. They do not pass through the LoopForge client.
    Wait for the current session's `UserPromptSubmit` digest to match the
    pending prompt before returning the invocation or authorizing tools.
 4. Forward Agent calls through the private bridge. Start, resume, pause and
-   stop remain supervisor-owned and are omitted from the Agent tool list.
+   stop remain supervisor-owned. The bridge uses the same allowlist for discovery
+   and dispatch. It adds `loopforge_operator_assist` only when `operatorAvailable`
+   is true. The private core exposes history through `loopforge_status` and keeps
+   audit and explain in standalone MCP.
 5. Classify `loopforge_next` using its structured MCP content and
    `contextMode`, never by reading the prompt's prose.
 

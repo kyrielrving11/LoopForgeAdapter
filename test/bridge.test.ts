@@ -9,6 +9,8 @@ class FakeClient implements LoopForgeMcpClient {
   async listTools() {
     return [
       { name: "loopforge_start" },
+      { name: "loopforge_operator_assist" },
+      { name: "loopforge_unknown" },
       { name: "loopforge_next" },
       { name: "loopforge_status" },
     ];
@@ -19,7 +21,7 @@ class FakeClient implements LoopForgeMcpClient {
   }
 }
 
-test("bridge filters only supervisor-owned tools from live schemas", async () => {
+test("bridge exposes only available work tools from live schemas", async () => {
   const bridge = new LoopForgeMcpBridge(new FakeClient({ content: [] }));
   const tools = await bridge.listAgentTools();
   assert.deepEqual(tools.map((tool) => tool.name), ["loopforge_next", "loopforge_status"]);
@@ -62,7 +64,7 @@ test("only a matching held update can refresh an invocation, even when the attem
       { type: "text", text: JSON.stringify({ ok: true, contextMode: "fresh_invocation",
         contextReason: "agent_requested", level: "l2", submissionHandle: current,
         ...(name === "loopforge_dream" ? { dream: { applied: true, delivery: "full" } } : {}), ...metadata }) },
-    ] })).callAgentTool(name, { submissionHandle: handle, ...args });
+    ] }), true).callAgentTool(name, { submissionHandle: handle, ...args });
   for (const [name, args] of [["loopforge_operator_assist", { operation: "respond" }],
     ["loopforge_dream", {}], ["loopforge_next", { currentUserInstruction: "edit" }]] as const) {
     assert.equal((await call(name, args, {})).kind, "forward");
@@ -77,7 +79,22 @@ test("only a matching held update can refresh an invocation, even when the attem
 
 test("bridge rejects Agent calls to supervisor-owned lifecycle tools", async () => {
   const bridge = new LoopForgeMcpBridge(new FakeClient({ content: [] }));
-  await assert.rejects(() => bridge.callAgentTool("loopforge_start", {}), /Supervisor-owned/);
+  for (const name of ["loopforge_start", "loopforge_pause", "loopforge_resume", "loopforge_stop", "loopforge_unknown"])
+    await assert.rejects(bridge.callAgentTool(name, {}), /unavailable/);
+});
+
+test("a host without an answer channel cannot issue an assistance request or answer", async () => {
+  const client = new FakeClient({ content: [] });
+  const unattended = new LoopForgeMcpBridge(client);
+  const interactive = new LoopForgeMcpBridge(client, true);
+  const name = "loopforge_operator_assist";
+  assert.ok((await interactive.listAgentTools()).some(t => t.name === name));
+  assert.ok(!(await unattended.listAgentTools()).some(t => t.name === name));
+  for (const operation of ["request", "respond"])
+    await assert.rejects(unattended.callAgentTool(name, { operation }), /unavailable/);
+  assert.deepEqual(client.calls, []);
+  await interactive.callAgentTool(name, { operation: "request" });
+  assert.equal(client.calls.length, 1);
 });
 
 test("a prompt without a transition receipt cannot launch a different invocation", async () => {

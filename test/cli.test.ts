@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { childEnvironment } from "../src/child-environment.js";
-import { parseCli } from "../src/cli.js";
+import { parseCli, runAdapter } from "../src/cli.js";
 
 function workspace(run: (directory: string) => void): void {
   const directory = mkdtempSync(path.join(os.tmpdir(), "loopforge-adapter-cli-"));
@@ -13,13 +13,20 @@ function workspace(run: (directory: string) => void): void {
   finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
-test("unattended is an explicit launch mode independent of the task input", () => {
+test("unattended is an explicit launch mode independent of the task input", async () => {
   for (const args of [["start", "--task", "task"], ["resume", "--loop-id", "id"]]) {
     const base = parseCli(args);
     const pending = parseCli([...args, "--unattended"]);
     assert.ok(base !== "help");
     assert.equal(base.unattended, false);
     assert.deepEqual(pending, { ...base, unattended: true });
+    for (const parsed of [base, pending]) {
+      const inspected = new Error("inspected before spawn");
+      await assert.rejects(runAdapter(parsed, options => {
+        assert.equal(options.operatorAvailable, !parsed.unattended && process.stdin.readable);
+        throw inspected;
+      }), error => error === inspected);
+    }
   }
 });
 

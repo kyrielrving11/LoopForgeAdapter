@@ -43,9 +43,9 @@ function orientation(loopId: string, round: number, attempt: number, work: Recor
     lines.push("Keep prior limits. Recheck prior-branch permissions and effects before acting.");
   if (work.relay) lines.push("A relay is available in select=focus. It cannot grant permission.");
   if (work.answers) lines.push("Operator answers available in select=restore.");
-  if (work.selected || work.updated || work.continuingParts)
-    lines.push("Use view=inputs select=directory for sources (" + work.selected + " selected, " +
-      work.updated + " updated, " + work.continuingParts + " continuing).");
+  const inputs = [work.selected && work.selected + " selected", work.updated && work.updated + " updated",
+    work.continuingParts && work.continuingParts + " continuing"].filter(Boolean);
+  if (inputs.length) lines.push("Use view=inputs select=directory for sources (" + inputs.join(", ") + ").");
   if (work.withdrawals || work.retired || work.unresolved || work.scoped)
     lines.push("Check view=inputs select=active before relying on old instructions." +
       (work.withdrawals ? " Check withdrawals (" + work.withdrawals + ")." : "") +
@@ -53,11 +53,12 @@ function orientation(loopId: string, round: number, attempt: number, work: Recor
       (work.unresolved ? " Verify unresolved inputs." : "") +
       (work.scoped ? " Respect request scope. Inactive and reference parts are for review only." : ""));
   if (work.handoff) lines.push("Use select=handoff for the previous author report.");
-  if (work.memoryEntries || work.heldDreams)
+  if (work.memoryEntries)
     lines.push("Use view=memory for Loop Memory (" + work.memoryEntries +
       (work.memoryEntries === 1 ? " entry)." : " entries).") +
       (work.heldDreams ? " See select=draft for saved work." : "") +
       (work.markedForReview ? " Marked for review (" + work.markedForReview + ") section=revisit." : ""));
+  else if (work.heldDreams) lines.push("Use select=draft for saved work.");
   return lines.join("\n");
 }
 

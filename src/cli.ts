@@ -24,7 +24,7 @@ Options:
   --claude-runtime MODE           restart (default) or reuse with native session hooks
   --lifecycle-log FILE            Append lifecycle metadata as JSON Lines
   --terminal-input                Deliver the initial prompt via the terminal
-  --unattended                    Ignore stdin and pause unfinished work on idle Stop
+  --unattended                    Disable operator requests, ignore stdin and pause unfinished work on idle Stop
   --timeout-seconds N             Pause after N seconds from first delivery (default: disabled)
   --claude-session-id ID           resume this Claude session (resume command only)
   --loopforge-command COMMAND     LoopForge MCP command (default: loopforge)
@@ -368,6 +368,7 @@ export async function runAdapter(parsed: AdapterCliOptions,
       omitPromptFromArgs: parsed.terminalInput,
       capabilityFiles: parsed.capabilityFiles, observeCompaction: Boolean(log) }),
     loopforge,
+    operatorAvailable: !parsed.unattended && process.stdin.readable,
     workspace: parsed.workspace,
     ...(parsed.claudeSessionId === undefined ? {} : { resumeSessionId: parsed.claudeSessionId }),
     ...(parsed.mcpConfigPath === undefined ? {} : { mcpConfigPath: parsed.mcpConfigPath }),

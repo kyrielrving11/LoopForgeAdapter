@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classifyLoopForgeNextResult, isSupervisorOwnedTool } from "../src/mcp/loopforge-result.js";
+import { classifyLoopForgeNextResult } from "../src/mcp/loopforge-result.js";
 
 function result(metadata: Record<string, unknown>) {
   return {
@@ -83,13 +83,6 @@ test("a structured resume refusal never becomes a successful terminal handoff", 
     assert.equal(classified.kind, "error");
     assert.equal(classified.code, "lease_conflict");
   }
-});
-
-test("only supervisor-owned lifecycle tools are filtered", () => {
-  assert.equal(isSupervisorOwnedTool("loopforge_start"), true);
-  assert.equal(isSupervisorOwnedTool("loopforge_resume"), true);
-  assert.equal(isSupervisorOwnedTool("loopforge_next"), false);
-  assert.equal(isSupervisorOwnedTool("loopforge_status"), false);
 });
 
 test("only an explicit stop or inactive session can end a host invocation", () => {

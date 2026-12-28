@@ -125,7 +125,7 @@ test("real LoopForge operator answer refreshes L2 in place and the new handle co
   const loopId = randomUUID();
   const loopforge = client(project);
   const host = new ScriptedHost();
-  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace: project });
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace: project, operatorAvailable: true });
   try {
     await supervisor.start({ loopId, task: "Ask for operator guidance." });
     assert.match(host.starts[0]?.bridge?.instructions ?? "", /g-[a-f0-9]+/);

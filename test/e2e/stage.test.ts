@@ -68,11 +68,11 @@ test("a structured first request is atomic, and later scope changes preserve unc
   } finally { rmSync(path.dirname(project), { recursive: true, force: true }); }
 });
 
-test("an acknowledged assistance pause can retire a waiting unattended host without a staged submission",
+test("an explicit answer channel allows a host to retire on an assistance pause without a staged submission",
     { skip: lifecycleE2eSkip }, async () => {
   const project = workspace(), loopId = randomUUID(), host = new ControlledHost(), core = client(project);
   const original = "Wait for an operator decision.";
-  const run = new StagedSupervisor({ workspace: project, loopforge: core, host, stage: { index: 1, count: 2, original } });
+  const run = new StagedSupervisor({ workspace: project, loopforge: core, host, operatorAvailable: true, stage: { index: 1, count: 2, original } });
   try {
     const invocation = await run.start({ loopId, task: original });
     assert.ok(invocation);

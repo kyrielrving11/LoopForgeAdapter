@@ -58,7 +58,7 @@ export function stageTool(stage: Stage, tool: McpToolDefinition): McpToolDefinit
   delete schema.properties.currentUserInstruction;
   delete schema.properties.recovery;
   schema.required = ["submissionHandle", "evaluation"];
-  evaluation.description = "Submit this request with decision and memory_patch. Use {} for unchanged memory.";
+  evaluation.description = "Submit the decision. Omit memory_patch when unchanged.";
   fields.decision.enum = [end ? "complete" : "continue", "blocked"];
   fields.decision.description = "Use blocked with blocker only for a real obstacle.";
   if (end) delete fields.next_context;

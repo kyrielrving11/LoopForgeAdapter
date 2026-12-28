@@ -1,14 +1,12 @@
+import { AGENT_TOOLS } from "./mcp/bridge.js";
 import { contextReasons, type McpToolResult } from "./mcp/loopforge-result.js";
 
 export function label(value: unknown, allowed: readonly string[]): string {
   return typeof value === "string" && allowed.includes(value) ? value : "unknown";
 }
 
-const views = ["session", "loop", "all", "audit", "explain", "handle", "current", "inputs", "memory", "history", "help"];
-const sections = ["all", "revisions", "links", "changes", "revisit", "delivery"];
-const tools = ["loopforge_status", "loopforge_replay", "loopforge_next", "loopforge_dream",
-  "loopforge_checkpoint", "loopforge_operator_assist"];
-
+const views = ["session", "loop", "all", "handle", "current", "inputs", "memory", "history", "help"];
+const sections = ["all", "revisions", "links", "changes", "revisit"];
 export function contextReason(value: unknown): string {
   return label(value, contextReasons);
 }
@@ -37,14 +35,14 @@ export class ToolObserver {
 
   async observe<T>(origin: ToolAudit["origin"], currentSessionHash: string, name: string,
       args: Record<string, unknown>, run: () => Promise<T>, response: (value: T) => McpToolResult): Promise<T> {
-    const tool = label(name, tools);
+    const tool = label(name, AGENT_TOOLS);
     const view = tool === "loopforge_status"
       ? args.view === undefined ? "omitted" : label(args.view, views) : undefined;
     const event: ToolAudit = {
       type: "tool_call", origin, tool, currentSessionHash, call: ++this.count,
       ...(view ? { view, page: args.cursor !== undefined } : {}),
       ...(view && args.select !== undefined ? {
-        select: label(args.select, ["active", "read", "initial", "directory", "focus", "handoff", "draft", "task", "restore", "compare"]),
+        select: label(args.select, ["active", "read", "initial", "directory", "focus", "handoff", "draft", "task", "restore", "timeline", "compare"]),
       } : {}),
       ...(view === "memory" ? {
         section: args.section !== undefined ? label(args.section, sections) :

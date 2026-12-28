@@ -1,10 +1,13 @@
 import {
   classifyLoopForgeNextResult,
-  isSupervisorOwnedTool,
   isRecord,
   type LoopForgeResultClassification,
   type McpToolResult,
 } from "./loopforge-result.js";
+
+export const AGENT_TOOLS: readonly string[] = [
+  "loopforge_next", "loopforge_status", "loopforge_dream", "loopforge_checkpoint", "loopforge_operator_assist",
+];
 
 export interface McpToolDefinition {
   name: string;
@@ -92,11 +95,15 @@ export function singleObject(result: McpToolResult): Record<string, unknown> | u
  * invocation. This object never stores a handle, round cursor, or transcript.
  */
 export class LoopForgeMcpBridge {
-  constructor(private readonly client: LoopForgeMcpClient) {}
+  constructor(private readonly client: LoopForgeMcpClient, private readonly operatorAvailable = false) {}
+
+  private available(name: string): boolean {
+    return AGENT_TOOLS.includes(name) && (name !== "loopforge_operator_assist" || this.operatorAvailable);
+  }
 
   async listAgentTools(): Promise<McpToolDefinition[]> {
     const tools = await this.client.listTools();
-    return tools.filter((tool) => !isSupervisorOwnedTool(tool.name));
+    return tools.filter((tool) => this.available(tool.name));
   }
 
   /** Supervisor-only compensation for a prompt which never reached a host.
@@ -115,8 +122,8 @@ export class LoopForgeMcpBridge {
   }
 
   async callAgentTool(name: string, args: Record<string, unknown>, retainedPrompt?: string): Promise<BridgeCallResult> {
-    if (isSupervisorOwnedTool(name)) {
-      throw new Error(`Supervisor-owned LoopForge tool cannot be called by the Agent: ${name}`);
+    if (!this.available(name)) {
+      throw new Error(`Tool unavailable for this invocation: ${name}`);
     }
     const result = await this.client.callTool(name, args, retainedPrompt);
     const dream = name === "loopforge_dream";

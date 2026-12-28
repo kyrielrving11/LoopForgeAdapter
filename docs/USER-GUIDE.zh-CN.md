@@ -104,7 +104,7 @@ Agent 编写轮次提交。LoopForge 字段含义以其实时工具 schema、提
 | 对话刚被压缩 | 适配器读取 `current` 轻量索引，前后核对句柄和执行者。轮次、尝试和会话都不变。 |
 | 希望用干净会话接手后续工作 | 交轮时使用 `continue` 并选择 `next_context="fresh_invocation"`。 |
 | 阶段工作已完成，整体任务未完成 | 由模型在 `continue` 中选择下一轮是否沿用对话。选择 `fresh_invocation` 才要求下一轮重开。 |
-| 等待可以补充的人工信息 | 可用 `loopforge_operator_assist` 暂停并接收答复。`blocked` 会结束本次 loop。 |
+| 等待可以补充的人工信息 | 有答复通道时可用 `loopforge_operator_assist` 暂停并接收答复。`blocked` 会结束本次 loop。 |
 | 没收到提交回包，或接管未确认 | 先核对会话、提交记录和外部回执，避免重复执行已经完成的动作。 |
 
 | 模式 | 行为 | 适用场景 |
@@ -164,10 +164,12 @@ Dream 写入成功时默认返回简短回执和新句柄。`no_effect` 保留�
 确认 `pausedAtSuccessor` 才可交给下一位执行者。普通续轮和回滚
 保持独立。模型可通过 `loopforge_status(view="help")` 按需查询参数用法。
 
+工作时用 `loopforge_status` 查资料，`loopforge_next` 交轮，`loopforge_dream` 保存轮内记忆，`loopforge_checkpoint` 保存工作区。查询时间线用 `view="history", select="timeline"`。记忆没有变化时，评估可省略 `memory_patch`。独立 MCP 保留 `audit`、`explain` 两个诊断视图。
+
 ## 4. 暂停和恢复
 
 无人值守时，可在 `start` 或 `resume` 后加 `--unattended`。即使外层有终端，
-适配器也不再转发标准输入。Claude 主会话结束回答而工作轮仍开放时，如果还有
+适配器也不再转发标准输入，模型不能发起人工求助。Claude 主会话结束回答而工作轮仍开放时，如果还有
 已登记的工具、子代理或后台任务，适配器会等待它们的结束事件。新输入、新的
 主代理操作或会话交接会使旧停止信号失效。确认当前轮仍未交接后，适配器
 请求暂停并返回 `1`，不会补发继续提示或代替模型交轮。无终端时默认也采用

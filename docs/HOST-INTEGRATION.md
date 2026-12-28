@@ -101,8 +101,10 @@ The hook sends only matched identities to the driver. Optional lifecycle
 logging records the change and pending count. No command, transcript path
 or notification text is copied into the log or the next prompt.
 
-In unattended mode an operator request acknowledged by the core already
-pauses the round. At the next current main-turn Stop the supervisor retires
+The CLI disables operator requests with `--unattended`. Embeddings that can
+supply an answer may set `operatorAvailable: true` independently of trusted
+input delivery. An acknowledged request already pauses the round. If a
+scheduler asks to pause at the next current main-turn Stop, the supervisor retires
 the host, including outstanding work, and confirms the pause. No evaluation,
 completion or automatic successor is produced. An ordinary Stop with
 unfinished background work continues to wait for the host.

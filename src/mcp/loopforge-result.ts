@@ -101,7 +101,3 @@ export function classifyLoopForgeNextResult(result: McpToolResult): LoopForgeRes
 }
 
 export const classifyLoopForgePromptResult = classifyLoopForgeNextResult;
-
-export function isSupervisorOwnedTool(name: string): boolean {
-  return new Set(["loopforge_start", "loopforge_resume", "loopforge_pause", "loopforge_stop"]).has(name);
-}

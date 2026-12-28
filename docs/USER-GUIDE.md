@@ -77,8 +77,8 @@ that the adapter has been published on npm.
 
 ## Start, pause and resume
 
-Use `--unattended` with `start` or `resume` to ignore stdin even under a
-terminal. If the main agent stops with a round open, the adapter waits for
+Use `--unattended` with `start` or `resume` to ignore stdin and disable
+operator requests, even under a terminal. If the main agent stops with a round open, the adapter waits for
 tracked tools, subagents and background jobs to finish. New main-agent work,
 new input or a handoff invalidates the old Stop. An unfinished, current turn
 is paused with exit code 1. The same pause rule applies without a TTY. The
@@ -159,7 +159,7 @@ fresh prompt refused with a transcript ID, retry without `--claude-session-id`.
 | Claude compressed the conversation | Read back the same held work. Keep the current attempt and session. |
 | A new conversation is useful | Commit progress with `continue` and `next_context="fresh_invocation"`. |
 | A coherent result is ready, with more work ahead | Submit `continue` and choose `next_context` for the successor. |
-| A person can supply missing information | Use `loopforge_operator_assist` for a temporary wait. A `blocked` decision ends the loop. |
+| A person can supply missing information | Use `loopforge_operator_assist` if available for a temporary wait. A `blocked` decision ends the loop. |
 | A submission reply was lost | Check the session receipt, history and external state before repeating actions. |
 
 ### Trusted opening requests

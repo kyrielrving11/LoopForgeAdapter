@@ -39,6 +39,8 @@ export interface SupervisorOptions {
   pauseBeforeSuccessor?: (round: number) => boolean;
   /** Trusted embedding only. CLI input and model reports are not receipts. */
   trustedRequests?: boolean;
+  /** Enable assistance only when the host can deliver an operator answer. */
+  operatorAvailable?: boolean;
   host: HostDriver;
   loopforge: LoopForgeMcpClient;
   workspace: string;
@@ -113,7 +115,7 @@ export class LoopForgeSupervisor {
     this.host = options.host;
     this.trustedRequests = options.trustedRequests === true;
     this.loopforge = options.loopforge;
-    this.bridge = new LoopForgeMcpBridge(options.loopforge);
+    this.bridge = new LoopForgeMcpBridge(options.loopforge, options.operatorAvailable);
     this.workspace = options.workspace;
     this.mcpConfigPath = options.mcpConfigPath;
     this.env = options.env;
@@ -184,7 +186,7 @@ export class LoopForgeSupervisor {
       await this.handoff.verify(current);
       // The input may have arrived during the ownership check. Let it
       // advance the handle before dispatching a mutation to the core.
-      if (this.handoff.hasQueuedInput && name !== "loopforge_status" && name !== "loopforge_replay")
+      if (this.handoff.hasQueuedInput && name !== "loopforge_status")
         throw new Error("Pending input. Read current work and the live handle before retrying.");
     }
     const retained = this.handoff && name === "loopforge_next" ? current.takeRetainedPrompt?.() : undefined;

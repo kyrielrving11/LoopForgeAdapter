@@ -215,14 +215,15 @@ test("audit separates agent reads, error results and exceptions without recordin
     await supervisor.handleAgentToolCall("loopforge_status", { view: "memory", section: "revisit" });
     await supervisor.handleAgentToolCall("loopforge_status", { view: "current", select: "handoff" });
     await supervisor.handleAgentToolCall("loopforge_status", { view: "private", section: "private", select: "private" });
-    await assert.rejects(supervisor.handleAgentToolCall("loopforge_replay", { cursor: "private" }));
+    await assert.rejects(supervisor.handleAgentToolCall("loopforge_status", { view: "history", select: "timeline", cursor: "private" }));
     const reads = audit.filter(e => e.type === "tool_result");
     assert.deepEqual(reads.map(e => [e.origin, e.view, e.section, e.outcome]), [
       ["agent", "memory", "revisions", "returned"], ["agent", "memory", "revisit", "returned"],
       ["agent", "current", undefined, "returned"], ["agent", "unknown", undefined, "error"],
-      ["agent", undefined, undefined, "exception"],
+      ["agent", "history", undefined, "exception"],
     ]);
     assert.equal(reads[2]?.select, "handoff");
+    assert.equal(reads[4]?.select, "timeline");
     assert.equal(reads[0]?.textUtf8Bytes, 3);
     assert.ok(!JSON.stringify(audit).includes("private"));
   } finally { await supervisor.stop(); }
@@ -598,7 +599,7 @@ test("Supervisor refreshes held L2 prompts without consuming a second fresh boun
   const latest = { ...submissionHandle, transactionId: "answer" };
   const loopforge = new FakeLoopForge([held("t"), ...updates, held("successor", transition("fresh_invocation", latest))]);
   const audit: Array<Record<string, unknown>> = [];
-  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace, onAudit: event => audit.push(event) });
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace, operatorAvailable: true, onAudit: event => audit.push(event) });
   try {
     const first = await supervisor.start({ task: "do work" });
     assert.ok(first);

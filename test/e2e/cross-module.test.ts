@@ -31,9 +31,9 @@ const trace: TrustedRequest = {
   relation: { kind: "supplement", target: order.sourceKey },
 };
 
-function setup(onAudit?: (event: Record<string, unknown>) => void) {
+function setup(onAudit?: (event: Record<string, unknown>) => void, operatorAvailable = false) {
   const project = workspace(), loopId = randomUUID(), core = client(project), host = new ControlledHost();
-  const supervisor = new LoopForgeSupervisor({ host, loopforge: core, workspace: project, trustedRequests: true,
+  const supervisor = new LoopForgeSupervisor({ host, loopforge: core, workspace: project, trustedRequests: true, operatorAvailable,
     ...(onAudit ? { onAudit } : {}) });
   const read = async (view: string, params = {}) => {
     const reply = await core.callTool("loopforge_status", { loopId, view, ...params });
@@ -76,8 +76,12 @@ test("a trusted opening and later revisions leave round length and conversation 
       token: env.LOOPFORGE_ADAPTER_CONTROL_TOKEN! });
     try {
       const tools = await bridge.listTools();
-      assert.ok(!tools.some(t => t.name === "loopforge_restart_held"));
-      assert.ok(!tools.some(t => t.name === "loopforge_defer_restart"));
+      assert.deepEqual(tools.map(t => t.name).sort(),
+        ["loopforge_checkpoint", "loopforge_dream", "loopforge_next", "loopforge_status"]);
+      const status = JSON.stringify(tools.find(t => t.name === "loopforge_status")!.inputSchema);
+      assert.doesNotMatch(status, /"audit"|"explain"|"delivery"/);
+      assert.match(status, /"timeline"/);
+      assert.doesNotMatch(opening.prompt, /loopforge_operator_assist|0 entries|0 omitted/);
       const fields = JSON.stringify(tools.find(t => t.name === "loopforge_next")?.inputSchema);
       for (const key of ["recovery", "currentUserInstruction", "complete", "same_invocation", "fresh_invocation"])
         assert.ok(fields.includes(key), key);
@@ -92,6 +96,9 @@ test("a trusted opening and later revisions leave round length and conversation 
     assert.equal(declared.initial.task, task);
     assert.equal(declared.requirements[0].localRef, directory[0].localRef);
     const prior = await live(core, loopId);
+    await assert.rejects(act("operator_assist", { operation: "request", question: "Wait?", blocker: "No channel." }), /unavailable/);
+    for (const view of ["audit", "explain"])
+      await assert.rejects(supervisor.handleAgentToolCall("loopforge_status", { view, loopId }), /standalone LoopForge/);
     const help = await supervisor.handleAgentToolCall("loopforge_status", { view: "help", topic: "memory" });
     assert.match(JSON.stringify(help.result.content), /section=changes and sourceRef/);
     assert.doesNotMatch(JSON.stringify(help.result.content), /watch/);
@@ -107,9 +114,11 @@ test("a trusted opening and later revisions leave round length and conversation 
     assert.equal((await read("inputs", { select: "directory" })).length, 3);
     assert.deepEqual((await inspect(project, loopId)).rounds, []);
     for (const [next_context, kind] of [["same_invocation", "deliver"], ["fresh_invocation", "handoff"]]) {
-      assert.equal((await act("next", { evaluation: { decision: "continue", next_context, memory_patch: {} } })).kind, kind);
+      assert.equal((await act("next", { evaluation: { decision: "continue", next_context } })).kind, kind);
     }
-    assert.equal((await act("next", { evaluation: { decision: "complete", memory_patch: {} } })).kind, "terminal");
+    const timeline = await read("history", { select: "timeline", start: 2, end: 2 });
+    assert.deepEqual(timeline.map((item: { round: number }) => item.round), [2]);
+    assert.equal((await act("next", { evaluation: { decision: "complete" } })).kind, "terminal");
     assert.deepEqual((await inspect(project, loopId)).rounds, [1, 2, 3]);
     assert.equal(host.starts.length, 2);
   } finally { await close(); }
@@ -443,7 +452,7 @@ test("B6 publication reply races withdrawal: a confirmed but outdated candidate 
 
 for (const withdrawFirst of [true, false]) test(
   "B6 operator assistance and independent revocation, withdrawal first = " + withdrawFirst, options, async () => {
-    const { supervisor, loopId, host, core, act, read, close } = setup();
+    const { supervisor, loopId, host, core, act, read, close } = setup(undefined, true);
     try {
       await supervisor.start({ loopId, task: "Test the selected environment." });
       await supervisor.receiveRequest(order, 1);
@@ -632,7 +641,7 @@ test("B6 a new request stays in place until a committed fresh successor", option
 });
 
 test("B6 a conflicting held revision cannot release the pre-revision assistance reply", options, async () => {
-  const { supervisor, core, act, loopId, close } = setup();
+  const { supervisor, core, act, loopId, close } = setup(undefined, true);
   try {
     await supervisor.start({ loopId, task: "Wait for a fixture." });
     await supervisor.receiveRequest(order, 1);
