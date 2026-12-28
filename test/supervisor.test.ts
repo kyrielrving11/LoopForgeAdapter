@@ -428,6 +428,23 @@ test("Supervisor hard-stops Claude before pausing the current LoopForge session"
   assert.equal(supervisor.activeLoopIdValue, undefined);
 }));
 
+test("a stalled or paused round never triggers the terminal callback", async () => tempWorkspace(async workspace => {
+  for (const sessionStatus of ["paused", "stalled"]) {
+    const host = new FakeHost();
+    const inactive = { content: [{ type: "text", text: JSON.stringify({ ok: true, sessionStatus }) }] };
+    const loopforge = new FakeLoopForge([inactive, prompt("first", "fresh_invocation"), inactive]);
+    const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace,
+      onTerminalResult: () => assert.fail("inactive result reported as a stop") });
+    await assert.rejects(supervisor.resume({ loopId: "loop-first" }), new RegExp(sessionStatus));
+    assert.equal(host.starts.length, 0);
+    await supervisor.start({ task: "work" });
+    const parked = await supervisor.handleAgentToolCall("loopforge_next", submission);
+    assert.equal(parked.kind, "paused");
+    assert.equal(supervisor.pausedAtSuccessor, false);
+    assert.equal(supervisor.activeInvocation, undefined);
+  }
+}));
+
 test("Supervisor returns a persisted terminal result from resume without starting an Agent", async () => tempWorkspace(async (workspace) => {
   const host = new FakeHost();
   const terminal = {

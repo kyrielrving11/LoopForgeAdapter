@@ -66,7 +66,9 @@ MCP configuration. They do not pass through the LoopForge client.
 | No-op Dream or repeated identical operator answer | Forward the acknowledgement with the unchanged handle |
 | Agent checkpoint recovery | Verify the requested target, restore status and redo round before starting a clean session |
 | Applied Dream with effect-only delivery | Forward the receipt and bind compact recovery to the new version |
-| Terminal result | Stop the host and print the result for the operator |
+| Stopped session or terminal reason (completed, blocked, cancelled) | Retire the host and report the result once |
+| Paused or stalled result from next or resume | Leave the loop resumable. Do not call the terminal handler or claim a scheduled successor |
+| Operator request in a live chat | Keep the conversation available for the actual answer. The held round waits |
 | Explicit tool refusal | Return the error in the current conversation |
 | Unverified clean handoff on a controlled host | Retire the old execution and stop before scheduling a successor |
 | Other invalid work transition | Withhold the unverified content and return `outcome_unknown` |
@@ -166,6 +168,15 @@ receive independent copies. A change notification disables reuse. A failed
 load can be retried. Process exit clears the catalog and instructions and
 rejects pending and subsequent calls until the transport is closed. Handles,
 receipts, owner and snapshot checks always use live reads.
+
+A cold resume without an answer reports the waiting request ID and exits
+before Claude starts. With an explicit answer the reconnecting supervisor
+checks retirement, then uses the private `answer` action. The core requires
+the same generation and pending request ID. Its ordinary response handler
+validates the held transaction and claims the lease. A successful response
+updates the held work in place. Normal lost-invocation recovery rebuilds the
+independent opening before preparation and activation. The answer action
+never activates the retired executor or submits a round.
 
 ## Controlled handoff
 

@@ -238,6 +238,26 @@ session ID 以供后续恢复。
 不要将压缩通知和恢复请求相加。没有原生触发记录时，不能仅凭恢复请求推断自动压缩。
 工具返回也不能证明模型理解或采用了结果。
 
+### 恢复待答问题
+
+原对话还在时，直接在对话中答复。若宿主已经退出，普通恢复会给出待答问题的
+`requestId`，以退出码 1 返回，保留原轮次。此时不会启动 Claude。
+在项目目录中用 `node $Core inspect $LoopId --round N --json` 查看对应轮次的原问题，
+将 `N` 换成轮次号。把实际编号和真实答复保存到项目外的 UTF-8 JSON 文件中。
+Vault 会保留答复，请勿填写密钥等敏感信息。
+
+```json
+{"requestId":"oa-<实际编号>","response":"请使用已经签名的发行版。"}
+```
+
+```powershell
+node $Adapter resume --workspace $Project --loopforge-cli $Core --loop-id $LoopId --answer-file "C:\operator\answer.json"
+```
+
+编号必须与当前待答问题匹配。答复后会在干净会话中继续原轮次、原尝试。
+请勿同时传入 `--claude-session-id`、其他 JSON 输入或 `--current-user-instruction`。
+如遇回执丢失，先查原轮次，已有答复时直接普通恢复。`--unattended` 仍会关闭后续求助入口。
+
 ## 5. 接入其他 MCP 服务
 
 通过 `--mcp-config` 显式提供 Claude MCP 配置。例如准备
@@ -339,11 +359,15 @@ LoopForge 治理工具。`CronCreate` 暂不可用，因为适配器无法观测
 | `--claude-runtime restart\|reuse` | 宿主模式，默认 restart |
 | `--timeout-seconds N` | 可选计时，从首次确认投递起算，到期请求暂停，默认不限时 |
 | `--claude-session-id ID` | 仅用于 resume，指定恢复的 Claude 原生会话 |
+| `--answer-file FILE` | 与 `resume --loop-id` 搭配，[恢复待答问题](#恢复待答问题) |
+| `--unattended` | 关闭标准输入转发和新的人工求助 |
+| `--terminal-input` | 通过终端投递开场提示，使用答复文件时自动启用 |
+| `--lifecycle-log FILE` | 将运行事件元数据追加到 JSONL 文件 |
 | `--mcp-config FILE` | 显式的普通 MCP 服务配置 |
 | `--capability-file FILE` | 显式预加载 UTF-8 能力原文，可重复；渲染后合计不超过 64 KiB |
 | `--loopforge-cli FILE` | 使用指定 LoopForge `dist/cli.js` |
 | `--loopforge-command COMMAND`、`--loopforge-arg ARG` | 自定义 LoopForge 启动命令及可重复前缀参数；与 CLI 入口方式择一使用 |
-| `--input-json JSON`、`--input-file FILE` | 原样传给 start/resume 的对象，二选一 |
+| `--input-json JSON`、`--input-file FILE` | start 或 resume 的 JSON 对象，二选一。未指定原生会话时默认冷恢复 |
 | `--task TEXT` | start 简便输入 |
 | `--loop-id ID` | start/resume 简便输入 |
 | `--constraint TEXT`、`--criterion TEXT` | start 简便输入，可重复 |

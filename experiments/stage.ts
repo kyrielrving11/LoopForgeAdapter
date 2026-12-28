@@ -137,7 +137,7 @@ export class StagedSupervisor extends LoopForgeSupervisor {
 
 export async function runStage(argv: string[], stage: Stage): Promise<number> {
   const parsed = parseCli(argv);
-  if (parsed === "help" || parsed.claudeSessionId || parsed.input.invocationLost)
+  if (parsed === "help" || parsed.answer || parsed.claudeSessionId || parsed.input.invocationLost)
     throw new Error("Expected a clean staged launch");
   validateStage(stage, parsed.command === "start");
   if (parsed.command === "resume") parsed.input.invocationLost = false;

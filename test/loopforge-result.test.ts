@@ -88,6 +88,10 @@ test("a structured resume refusal never becomes a successful terminal handoff", 
 test("only an explicit stop or inactive session can end a host invocation", () => {
   const block = (body: unknown) => ({ type: "text", text: JSON.stringify(body) });
   for (const content of [[], [block({})], [block({ ok: true, sessionStatus: "running" })],
+    [block({ ok: true, sessionStatus: "paused", stopReason: "completed" })],
+    [block({ ok: true, sessionStatus: "stopped", stopReason: "paused" })],
+    [block({ ok: true, sessionStatus: "stalled", stopReason: "paused" })],
+    [block("work"), block({ ok: true, sessionStatus: "paused", contextMode: "fresh_invocation", contextReason: "first_round" })],
     [block({ ok: true, stopReason: "unknown" })], [block({ ok: true, prompt: null })],
     [block({ ok: true, stopReason: "completed", sessionStatus: "running" })],
     [block({ ok: true, dream: { applied: true } })],
@@ -95,8 +99,14 @@ test("only an explicit stop or inactive session can end a host invocation", () =
     [block("work"), block({ contextMode: "same_invocation", contextReason: "continue" }), block({})]]) {
     assert.equal(classifyLoopForgeNextResult({ content }).kind, "invalid", JSON.stringify(content));
   }
-  for (const sessionStatus of ["paused", "stopped", "stalled"])
-    assert.equal(classifyLoopForgeNextResult({ content: [block({ ok: true, sessionStatus })] }).kind, "terminal");
+  assert.equal(classifyLoopForgeNextResult({ content: [block({ ok: true, sessionStatus: "stopped" })] }).kind, "terminal");
+  for (const status of ["paused", "stalled"]) {
+    for (const body of [{ sessionStatus: status }, { stopReason: status }, { sessionStatus: status, stopReason: status }]) {
+      const result = classifyLoopForgeNextResult({ content: [block({ ok: true, ...body })] });
+      assert.equal(result.kind, "inactive");
+      assert.equal(result.status, status);
+    }
+  }
 });
 
 test("the mode, reason and level must describe one legal LoopForge boundary", () => {

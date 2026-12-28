@@ -43,6 +43,7 @@ export interface LoopForgePromptMetadata {
 
 export type LoopForgeResultClassification =
   | { kind: "prompt"; prompt: string; metadata: LoopForgePromptMetadata; result: McpToolResult }
+  | { kind: "inactive"; status: "paused" | "stalled"; result: McpToolResult }
   | { kind: "terminal"; result: McpToolResult }
   | { kind: "error"; code?: string; result: McpToolResult }
   | { kind: "invalid"; reason: string; result: McpToolResult };
@@ -56,7 +57,8 @@ function parseMetadata(value: string): LoopForgePromptMetadata | null {
   try { parsed = JSON.parse(value); } catch { return null; }
   if (!isRecord(parsed) || (parsed.ok !== undefined && parsed.ok !== true) ||
       parsed.submissionError !== undefined || parsed.error !== undefined) return null;
-  if (!validBoundary(parsed)) return null;
+  if (!validBoundary(parsed) || parsed.stopReason != null ||
+      (parsed.sessionStatus != null && parsed.sessionStatus !== "running")) return null;
   return parsed as LoopForgePromptMetadata;
 }
 
@@ -85,11 +87,12 @@ export function classifyLoopForgeNextResult(result: McpToolResult): LoopForgeRes
   if (!Array.isArray(content)) return { kind: "invalid", reason: "MCP result has no content array", result };
   if (body?.ok === true && (body.prompt == null) && body.error === undefined) {
     const { stopReason, sessionStatus } = body;
-    const inactive = sessionStatus === "stopped" || sessionStatus === "paused" || sessionStatus === "stalled";
-    const stopped = stopReason === "completed" || stopReason === "blocked" || stopReason === "cancelled" ||
-      stopReason === "stalled" || stopReason === "paused";
-    if ((stopped && (sessionStatus == null || inactive)) || (stopReason == null && inactive))
-      return { kind: "terminal", result };
+    const status = sessionStatus ?? stopReason;
+    if ((status === "paused" || status === "stalled") && (stopReason == null || stopReason === status))
+      return { kind: "inactive", status, result };
+    const terminal = stopReason === "completed" || stopReason === "blocked" || stopReason === "cancelled";
+    if ((terminal && (sessionStatus == null || sessionStatus === "stopped")) ||
+        (stopReason == null && sessionStatus === "stopped")) return { kind: "terminal", result };
   }
   const [promptItem, metadataItem] = content;
   if (content.length !== 2 || promptItem?.type !== "text" || typeof promptItem.text !== "string" ||

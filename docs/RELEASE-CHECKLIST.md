@@ -13,6 +13,7 @@ parallel build/test/pack commands can delete one another's output.
 
 ```powershell
 npm ci
+npm run check
 npm test
 $env:LOOPFORGE_CLI = 'C:\path\to\LoopForge\loopforge\dist\cli.js'
 $env:CLAUDE_RUNTIME_E2E = '1'

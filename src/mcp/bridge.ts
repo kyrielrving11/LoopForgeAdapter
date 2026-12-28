@@ -30,7 +30,7 @@ export type BridgeCallResult =
   | { kind: "same_invocation"; classification: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
   | { kind: "same_round_retry"; classification: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
   | { kind: "fresh_invocation"; classification: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
-  | { kind: "terminal"; result: McpToolResult }
+  | Extract<LoopForgeResultClassification, { kind: "terminal" | "inactive" }>
   | { kind: "error"; result: McpToolResult }
   | { kind: "invalid"; reason: string; unconfirmedHandoff?: boolean; result: McpToolResult };
 
@@ -178,7 +178,8 @@ export class LoopForgeMcpBridge {
           case "fresh_invocation": return { kind: "fresh_invocation", classification, result };
         }
       }
-      case "terminal": return { kind: "terminal", result };
+      case "inactive":
+      case "terminal": return classification;
       case "error": return { kind: "error", result };
       case "invalid": return { kind: "invalid", reason: classification.reason, result };
     }

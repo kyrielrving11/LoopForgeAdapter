@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -29,6 +30,58 @@ test("unattended is an explicit launch mode independent of the task input", asyn
     }
   }
 });
+
+test("both CLI reference tables cover every runtime option", () => {
+  const help = execFileSync(process.execPath, ["dist/src/cli.js", "--help"], { encoding: "utf8" });
+  const options = (text: string) => new Set(text.match(/--[a-z][a-z-]*/g));
+  const live = options(help);
+  assert.ok(live.has("--workspace"));
+  for (const file of ["docs/USER-GUIDE.md", "docs/USER-GUIDE.zh-CN.md"]) {
+    const rows = readFileSync(file, "utf8").split(/\r?\n/).filter(line => line.startsWith("| ") && line.split("|")[1]?.includes("--"));
+    const flags = rows.map(line => line.split("|")[1]).join(" ");
+    assert.deepEqual(options(flags), live, file);
+  }
+});
+
+test("the core entrypoint cannot absorb options for a different command", () => {
+  const start = ["start", "--task", "work"];
+  const direct = ["--loopforge-cli", "cli.js"];
+  for (const other of [direct, ["--loopforge-command", "other"], ["--loopforge-arg", "prefix"]]) {
+    assert.throws(() => parseCli([...start, ...direct, ...other]), /--loopforge-cli/);
+    assert.throws(() => parseCli([...start, ...other, ...direct]), /--loopforge-cli/);
+  }
+  const parsed = parseCli([...start, "--loopforge-command", "node", "--loopforge-arg", "cli.js"]);
+  assert.ok(parsed !== "help");
+  assert.deepEqual(parsed.loopforgeArgs, ["cli.js"]);
+});
+
+test("start and resume never silently discard each other's input flags", () => {
+  for (const flag of ["--task", "--criterion", "--constraint"])
+    assert.throws(() => parseCli(["resume", "--loop-id", "id", flag, "value"]), /require start/);
+  for (const extra of [["--invocation-lost"], ["--current-user-instruction", "text"]])
+    assert.throws(() => parseCli(["start", "--task", "work", ...extra]), /require resume/);
+});
+
+test("saved answers belong to one cold resume and stay separate from tool input", () => workspace(directory => {
+  const file = path.join(directory, "operator.json");
+  const answer = { requestId: "oa-example", response: "Use release B" };
+  writeFileSync(file, JSON.stringify(answer));
+  const flags = ["--answer-file", file];
+  const args = ["resume", "--loop-id", "test", ...flags];
+  const parsed = parseCli([...args, "--unattended"]);
+  assert.ok(parsed !== "help");
+  assert.deepEqual(parsed.answer, answer);
+  assert.deepEqual(parsed.input, { loopId: "test" });
+  assert.throws(() => parseCli(["start", "--task", "test", ...flags]), /cold resume/);
+  for (const extra of [["--claude-session-id", "session"], ["--current-user-instruction", "yes"], flags])
+    assert.throws(() => parseCli([...args, ...extra]), /answer-file/);
+  for (const invalid of [{ ...answer, response: " " }, { ...answer, extra: 1 }, { response: "wrong" }]) {
+    writeFileSync(file, JSON.stringify(invalid));
+    assert.throws(() => parseCli(args), /requestId and response/);
+  }
+  writeFileSync(file, "do-not-echo");
+  assert.throws(() => parseCli(args), (err: Error) => !err.message.includes("do-not-echo") && /JSON object/.test(err.message));
+}));
 
 test("run timeout stays local to the adapter and fits a Node timer", () => workspace((directory) => {
   for (const command of ["start", "resume"]) {

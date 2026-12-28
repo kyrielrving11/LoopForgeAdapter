@@ -8,7 +8,7 @@ import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, I
 import { contextReason, label, ToolObserver, type ToolAudit } from "./tool-audit.js";
 import { LoopForgeMcpBridge, isHandle, singleObject, verifiedSuccessor, type BridgeCallResult, type LoopForgeMcpClient, type McpToolDefinition } from "./mcp/bridge.js";
 import { BridgeControlServer, type BridgeControlRequest, type BridgeControlResponse, type BridgeToolDecision } from "./mcp/control.js";
-import { classifyLoopForgePromptResult, type McpToolResult } from "./mcp/loopforge-result.js";
+import { classifyLoopForgePromptResult, isRecord, type McpToolResult } from "./mcp/loopforge-result.js";
 
 const REQUIRED_AUTOMATIC_CAPABILITIES: Array<keyof HostCapabilities> = [
   "cleanConversation",
@@ -32,6 +32,11 @@ export type AgentToolResult =
   | { kind: "deliver"; invocationId: string; result: McpToolResult }
   | { kind: "handoff"; previousInvocationId: string; replacementInvocationId: string; result: McpToolResult }
   | { kind: "terminal"; previousInvocationId: string; result: McpToolResult };
+
+export interface OperatorAnswer {
+  requestId: string;
+  response: string;
+}
 
 export interface SupervisorOptions {
   /** A controlled worker can return a committed fresh successor to its
@@ -166,6 +171,13 @@ export class LoopForgeSupervisor {
     return this.startLifecycle("loopforge_resume", structuredClone(args), structuredClone(initial));
   }
 
+  /** A disconnected operator may answer exactly one pending request.
+   * The old conversation must be retired before this cold resume. */
+  async resumeWithAnswer(loopId: string, answer: OperatorAnswer): Promise<InvocationHandle | undefined> {
+    return this.startLifecycle("loopforge_resume", { loopId, invocationLost: true },
+      undefined, { requestId: answer.requestId, response: answer.response });
+  }
+
   async handleAgentToolCall(name: string, args: Record<string, unknown>, admission?: string): Promise<AgentToolResult> {
     const invocationId = this.active?.invocationId;
     return this.runExclusive(async () => {
@@ -256,7 +268,7 @@ export class LoopForgeSupervisor {
   }
 
   private async startLifecycle(tool: "loopforge_start" | "loopforge_resume", args: Record<string, unknown>,
-      initial?: { round: number; request: TrustedRequest }): Promise<InvocationHandle | undefined> {
+      initial?: { round: number; request: TrustedRequest }, answer?: OperatorAnswer): Promise<InvocationHandle | undefined> {
     return this.runExclusive(async () => {
       if (this.retirementUnconfirmed) throw new Error("Unconfirmed retirement. Reconcile the host before resuming.");
       if (this.active) throw new Error("A LoopForge invocation is already active");
@@ -264,6 +276,8 @@ export class LoopForgeSupervisor {
       if (this.successorPaused) throw new Error("This worker has already returned its successor");
       if ((initial !== undefined || this.pauseBeforeSuccessor) && !this.capabilities?.controlledHandoff)
         throw new Error("Opening requests and scheduled pauses require controlled handoff");
+      if (answer && (!this.capabilities?.controlledHandoff || this.pauseBeforeSuccessor))
+        throw new Error("Answering a saved request requires a controlled, unscheduled resume");
       if (initial !== undefined && (!initial?.request || !Number.isSafeInteger(initial.round) || initial.round < 1 ||
           this.resumeSessionId || args.invocationLost || args.currentUserInstruction !== undefined))
         throw new Error("Expected a single trusted opening request for a fresh round");
@@ -290,6 +304,7 @@ export class LoopForgeSupervisor {
           if (typeof args.loopId !== "string") throw new Error("Missing loopId");
           this.handoff = new Handoff(this.loopforge, args.loopId);
           await this.handoff.reconnect(this.resumeSessionId);
+          if (answer) await this.handoff.answer(answer.requestId, answer.response);
         }
       } else if (this.trustedRequests) throw new Error("Trusted requests require controlled handoff");
       let result: McpToolResult;
@@ -301,6 +316,13 @@ export class LoopForgeSupervisor {
       const classification = classifyLoopForgePromptResult(result);
       if (classification.kind === "error" && classification.code === "lease_conflict") {
         throw new Error("LoopForge lease conflict. Check the active process before retrying. No host was started.");
+      }
+      if (classification.kind === "inactive") {
+        const pending = singleObject(result)?.pendingOperatorRequest;
+        if (isRecord(pending) && typeof pending.requestId === "string")
+          throw new Error("LoopForge paused for operator request " + pending.requestId +
+            ". Review the saved question and resume with --answer-file FILE.");
+        throw new Error("LoopForge session is " + classification.status + ". Inspect the loop before resuming.");
       }
       if (classification.kind === "terminal") {
         this.onTerminalResult?.(result);
@@ -578,6 +600,10 @@ export class LoopForgeSupervisor {
       case "same_round_retry":
         this.refresh(current, decision.classification.metadata.submissionHandle);
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
+      case "inactive":
+        this.requests = undefined;
+        await this.retire(current, "user_interrupt");
+        return { kind: "paused", previousInvocationId: current.invocationId, result: decision.result };
       case "terminal":
         this.requests = undefined;
         await this.retire(current, "terminal");

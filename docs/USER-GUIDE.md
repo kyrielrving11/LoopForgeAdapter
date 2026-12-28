@@ -152,6 +152,30 @@ the pause. If the adapter reports an unconfirmed pause, inspect the loop
 before retrying. Older cores receive no automatic pause request. For a
 fresh prompt refused with a transcript ID, retry without `--claude-session-id`.
 
+### Answer a saved question
+
+In a live session, reply in the conversation. If the process exited, an
+ordinary resume reports the waiting request ID and exits with code 1 before
+Claude starts. In the project, review the matching question in
+`node $Core inspect $LoopId --round N --json` with the waiting round number.
+Store only the request ID and the actual answer in a UTF-8 JSON file outside
+the project. The Vault retains the reply. Keep secrets out of it.
+
+```json
+{"requestId":"oa-<saved-id>","response":"Use the signed release."}
+```
+
+```powershell
+node $Adapter resume --workspace $Project --loopforge-cli $Core --loop-id $LoopId --answer-file "C:\operator\answer.json"
+```
+
+This resumes the same attempt in a clean conversation. The ID must match
+an open question. Omit `--claude-session-id`, JSON input flags and
+`--current-user-instruction`. A relay cannot answer a saved question.
+If delivery is uncertain, inspect the saved round before retrying. When an
+answer was already recorded, use ordinary resume. `--unattended` still
+prevents new operator requests.
+
 ### Which operation fits the situation?
 
 | Situation | Action |
@@ -161,6 +185,14 @@ fresh prompt refused with a transcript ID, retry without `--claude-session-id`.
 | A coherent result is ready, with more work ahead | Submit `continue` and choose `next_context` for the successor. |
 | A person can supply missing information | Use `loopforge_operator_assist` if available for a temporary wait. A `blocked` decision ends the loop. |
 | A submission reply was lost | Check the session receipt, history and external state before repeating actions. |
+
+### Work tools
+
+Use `loopforge_status` for reads, `loopforge_next` for a submission,
+`loopforge_dream` for memory during the held round and `loopforge_checkpoint`
+for a savepoint. History reports use `view="history"`. Add `select="timeline"`
+to include rollbacks. Under supervision, the adapter owns lifecycle calls.
+Standalone MCP also supports the `audit` and `explain` diagnostic views.
 
 ### Trusted opening requests
 
@@ -395,11 +427,15 @@ Use `loopforge-adapter help` or root `--help`. `start --help` is not supported.
 | `--claude-runtime restart\|reuse` | Host mode; defaults to restart |
 | `--timeout-seconds N` | Optional pause timer starting at first confirmed delivery. Disabled by default. |
 | `--claude-session-id ID` | Resume an existing Claude transcript with `resume` |
+| `--answer-file FILE` | Cold resume with `--loop-id` and one [saved question](#answer-a-saved-question) |
+| `--unattended` | Disable stdin forwarding and new operator requests |
+| `--terminal-input` | Send the opening through the terminal. Automatic for an answer file |
+| `--lifecycle-log FILE` | Append lifecycle metadata in JSON Lines format |
 | `--mcp-config FILE` | Explicit ordinary MCP configuration |
 | `--capability-file FILE` | Repeatable original UTF-8 capability references; 64 KiB total rendered limit |
 | `--loopforge-cli FILE` | Built LoopForge `dist/cli.js` entrypoint |
 | `--loopforge-command COMMAND`, `--loopforge-arg ARG` | Custom command and repeatable prefix arguments; use instead of the CLI entrypoint option |
-| `--input-json JSON`, `--input-file FILE` | Exact start/resume object; choose one |
+| `--input-json JSON`, `--input-file FILE` | Start or resume JSON object. Choose one. Cold resume is the default |
 | `--task TEXT` | Convenience start input |
 | `--loop-id ID` | Convenience start/resume input |
 | `--constraint TEXT`, `--criterion TEXT` | Repeatable convenience start inputs |

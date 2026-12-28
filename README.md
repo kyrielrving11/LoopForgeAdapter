@@ -70,12 +70,15 @@ assert that `loopforge-adapter` is published on npm.
 Claude uses `loopforge_status` for reads, `loopforge_next` to submit,
 `loopforge_dream` to save memory in the open round and `loopforge_checkpoint`
 to save the workspace. With no memory changes, an evaluation can omit
-`memory_patch`. Use the history view with `select="timeline"` for earlier rounds.
+`memory_patch`. Use `view="history"` for reports and add `select="timeline"` for rollbacks.
 
 Use `--unattended` when nobody can answer. This disables operator requests and
 stdin forwarding. With a readable input channel, the interactive CLI also
 offers `loopforge_operator_assist`. Embedded hosts opt in with
 `operatorAvailable: true`. Standalone LoopForge retains audit and explain.
+If the host exits during a question, the loop stays paused. Review the saved
+request and [resume with an answer file](./docs/USER-GUIDE.md#answer-a-saved-question).
+A pause or stall cannot trigger a terminal callback.
 
 ## Context and runtime
 

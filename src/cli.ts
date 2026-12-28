@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioMcpClient } from "./mcp/stdio-client.js";
 import { ClaudeCodeDriver } from "./hosts/claude.js";
-import { LoopForgeSupervisor, type SupervisorOptions } from "./supervisor.js";
+import { LoopForgeSupervisor, type OperatorAnswer, type SupervisorOptions } from "./supervisor.js";
 import type { InvocationHandle, TurnStop } from "./host/contracts.js";
 
 const HELP = `LoopForge Adapter
@@ -27,11 +27,12 @@ Options:
   --unattended                    Disable operator requests, ignore stdin and pause unfinished work on idle Stop
   --timeout-seconds N             Pause after N seconds from first delivery (default: disabled)
   --claude-session-id ID           resume this Claude session (resume command only)
+  --answer-file FILE              Answer a saved operator request on cold resume with --loop-id
   --loopforge-command COMMAND     LoopForge MCP command (default: loopforge)
   --loopforge-cli FILE            Use this LoopForge dist/cli.js entrypoint
   --loopforge-arg ARG             Prefix argument for --loopforge-command (repeatable)
-  --input-json JSON               Exact JSON object passed to start/resume
-  --input-file FILE               Read the exact start/resume object from a JSON file
+  --input-json JSON               JSON start/resume object (resume defaults to cold recovery)
+  --input-file FILE               Read the start/resume object from a JSON file
   --task TEXT                     Convenience field for start
   --loop-id ID                    Durable LoopForge id for start/resume
   --constraint TEXT               Convenience field for start (repeatable)
@@ -52,6 +53,7 @@ export interface AdapterCliOptions {
   mcpConfigPath?: string;
   claudeRuntime: "restart" | "reuse";
   claudeSessionId?: string;
+  answer?: OperatorAnswer;
   timeoutSeconds?: number;
   unattended: boolean;
   lifecycleLog?: string;
@@ -79,6 +81,19 @@ function parseJsonObject(source: string, label: string): Record<string, unknown>
   return parsed as Record<string, unknown>;
 }
 
+function readAnswer(file: string): OperatorAnswer {
+  const text = readFileSync(path.resolve(file), "utf8");
+  let body: Record<string, unknown>;
+  // A JSON parser's error message may quote the operator's answer.
+  try { body = parseJsonObject(text, "--answer-file"); }
+  catch { throw new Error("--answer-file must contain a JSON object"); }
+  const { requestId, response } = body;
+  if (Object.keys(body).length !== 2 || typeof requestId !== "string" || !requestId.trim() ||
+      typeof response !== "string" || !response.trim() || response.trim().length > 8000)
+    throw new Error("--answer-file expects only requestId and response (1 to 8000 characters)");
+  return { requestId: requestId.trim(), response: response.trim() };
+}
+
 function existingDirectory(directory: string): string {
   const resolved = path.resolve(directory);
   if (!existsSync(resolved)) throw new Error(`Workspace does not exist: ${resolved}`);
@@ -92,12 +107,13 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   if (command !== "start" && command !== "resume") throw new Error(`Unknown command: ${command}\n\n${HELP}`);
 
   let workspace = process.cwd();
-  let loopforgeCommand = platform === "win32" ? "loopforge.cmd" : "loopforge";
+  let loopforgeCommand: string | undefined;
   const loopforgeArgs: string[] = [];
   let loopforgeCliPath: string | undefined;
   let mcpConfigPath: string | undefined;
   let claudeRuntime: "restart" | "reuse" = "restart";
   let claudeSessionId: string | undefined;
+  let answerFile: string | undefined;
   let unattended = false;
   let lifecycleLog: string | undefined;
   let terminalInput = false;
@@ -146,17 +162,25 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
     } else if (flag === "--claude-session-id") {
       [claudeSessionId, index] = value(args, index, flag);
     } else if (flag === "--loopforge-command") {
+      if (loopforgeCommand !== undefined)
+        throw new Error("Choose a single --loopforge-command or --loopforge-cli");
       [loopforgeCommand, index] = value(args, index, flag);
     } else if (flag === "--loopforge-cli") {
+      if (loopforgeCommand !== undefined || loopforgeArgs.length)
+        throw new Error("Use --loopforge-cli alone or --loopforge-command with prefix arguments");
       [loopforgeCliPath, index] = value(args, index, flag);
       loopforgeCliPath = path.resolve(loopforgeCliPath);
       loopforgeCommand = process.execPath;
       loopforgeArgs.push(loopforgeCliPath);
     } else if (flag === "--loopforge-arg") {
+      if (loopforgeCliPath) throw new Error("Cannot combine --loopforge-arg with --loopforge-cli");
       const item = args[index + 1];
       if (item === undefined) throw new Error(`${flag} requires a value`);
       index += 1;
       loopforgeArgs.push(item);
+    } else if (flag === "--answer-file") {
+      if (answerFile !== undefined) throw new Error("Use only one --answer-file");
+      [answerFile, index] = value(args, index, flag);
     } else if (flag === "--input-json") {
       [inputJson, index] = value(args, index, flag);
     } else if (flag === "--input-file") {
@@ -189,6 +213,17 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   if (claudeSessionId !== undefined && !claudeSessionId.trim()) {
     throw new Error("--claude-session-id must not be empty");
   }
+  if (command === "start" && (invocationLost || currentUserInstruction !== undefined))
+    throw new Error("--invocation-lost and --current-user-instruction require resume");
+  if (command === "resume" && (task !== undefined || constraints.length || criteria.length))
+    throw new Error("--task, --constraint and --criterion require start");
+  let answer: OperatorAnswer | undefined;
+  if (answerFile !== undefined) {
+    if (command !== "resume" || !loopId?.trim() || claudeSessionId || currentUserInstruction !== undefined ||
+        inputFile !== undefined || inputJson !== undefined)
+      throw new Error("--answer-file requires a cold resume with --loop-id and no other input");
+    answer = readAnswer(answerFile);
+  }
   if (mcpConfigPath !== undefined) mcpConfigPath = path.resolve(mcpConfigPath);
   if (inputJson !== undefined && inputFile !== undefined) throw new Error("Use only one of --input-json and --input-file");
   const convenienceUsed = task !== undefined || loopId !== undefined ||
@@ -220,7 +255,7 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
   return {
     command,
     workspace,
-    loopforgeCommand,
+    loopforgeCommand: loopforgeCommand ?? (platform === "win32" ? "loopforge.cmd" : "loopforge"),
     loopforgeArgs,
     claudeRuntime,
     unattended,
@@ -228,6 +263,7 @@ export function parseCli(argv: string[], platform: NodeJS.Platform = process.pla
     ...(lifecycleLog === undefined ? {} : { lifecycleLog }),
     ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
     ...(claudeSessionId === undefined ? {} : { claudeSessionId }),
+    ...(answer ? { answer } : {}),
     capabilityFiles,
     ...(loopforgeCliPath === undefined ? {} : { loopforgeCliPath }),
     ...(mcpConfigPath === undefined ? {} : { mcpConfigPath }),
@@ -365,7 +401,7 @@ export async function runAdapter(parsed: AdapterCliOptions,
   const loopforge = loopforgeClient(parsed);
   const supervisor = createSupervisor({
     host: new ClaudeCodeDriver({ reuseProcess: parsed.claudeRuntime === "reuse",
-      omitPromptFromArgs: parsed.terminalInput,
+      omitPromptFromArgs: parsed.terminalInput || parsed.answer !== undefined,
       capabilityFiles: parsed.capabilityFiles, observeCompaction: Boolean(log) }),
     loopforge,
     operatorAvailable: !parsed.unattended && process.stdin.readable,
@@ -412,8 +448,9 @@ export async function runAdapter(parsed: AdapterCliOptions,
       : { ...parsed.input, invocationLost: parsed.input.invocationLost ?? (parsed.claudeSessionId === undefined) };
     const invocation = parsed.command === "start"
       ? await supervisor.start(input)
+      : parsed.answer ? await supervisor.resumeWithAnswer(String(input.loopId), parsed.answer)
       : await supervisor.resume(input);
-    if (!invocation) return 0;
+    if (!invocation) return terminal ? 0 : 1;
     if (supervisor.activeLoopIdValue) {
       process.stdout.write(`LoopForge loop: ${supervisor.activeLoopIdValue}\n`);
     }
@@ -429,7 +466,7 @@ export async function runAdapter(parsed: AdapterCliOptions,
     clearTimeout(timer);
     if (interrupt) return await interrupt;
     if (supervisor.activeInvocation) await pause(1, "host_exit");
-    return terminal || supervisor.pausedAtSuccessor ? 0 : exitCode ?? 1;
+    return terminal || supervisor.pausedAtSuccessor ? 0 : exitCode || 1;
   } finally {
     clearTimeout(timer);
     process.removeListener("SIGINT", onInterrupt);

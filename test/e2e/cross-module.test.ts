@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { AGENT_TOOLS, LoopForgeMcpBridge } from "../../src/mcp/bridge.js";
 import { BridgeControlClient } from "../../src/mcp/control.js";
 import { classifyLoopForgeNextResult } from "../../src/mcp/loopforge-result.js";
 import type { TrustedRequest } from "../../src/request-boundary.js";
@@ -57,6 +58,27 @@ function setup(onAudit?: (event: Record<string, unknown>) => void, operatorAvail
   };
   return { project, loopId, host, core, supervisor, read, act, dream, close };
 }
+
+test("both adapter guides describe the real hosted catalog and selectors", options, async () => {
+  const { core, close } = setup();
+  try {
+    await core.enableHosting();
+    const catalog = await core.listTools();
+    const all = new Set(catalog.map(tool => tool.name));
+    const agent = await new LoopForgeMcpBridge(core, true).listAgentTools();
+    assert.deepEqual(new Set(agent.map(tool => tool.name)), new Set(AGENT_TOOLS));
+    const status = agent.find(tool => tool.name === "loopforge_status")!;
+    const schema = status.inputSchema as { properties: Record<string, { enum: string[] }> };
+    for (const file of ["README.md", "docs/USER-GUIDE.md", "docs/USER-GUIDE.zh-CN.md"]) {
+      const text = readFileSync(file, "utf8");
+      const names = new Set(text.match(/\bloopforge_[a-z_]+\b/g));
+      for (const tool of agent) assert.ok(names.has(tool.name), file + " omits " + tool.name);
+      for (const name of names) assert.ok(all.has(name), file + " names unavailable tool " + name);
+      for (const [, key, value] of text.matchAll(/\b(view|select|section)\s*[:=]\s*"?([a-z_]+)\b/g))
+        assert.ok(schema.properties[key!]!.enum.includes(value!), file + " has invalid " + key + " " + value);
+    }
+  } finally { await close(); }
+});
 
 test("a trusted opening and later revisions leave round length and conversation choice to the model", options, async () => {
   const events: Array<Record<string, unknown>> = [];
@@ -448,6 +470,65 @@ test("B6 publication reply races withdrawal: a confirmed but outdated candidate 
     assert.equal(control.cause, "lost");
     assert.equal(control.generation, 3);
   } finally { await close(); }
+});
+
+test("an answer cannot release a manual hold or launch a replacement", options, async () => {
+  const { supervisor, project, loopId, core, close } = setup();
+  const reconnect = client(project), host = new ControlledHost();
+  const next = new LoopForgeSupervisor({ host, loopforge: reconnect, workspace: project });
+  try {
+    await supervisor.start({ loopId, task: "Prepare the release." });
+    await supervisor.pause();
+    await core.close();
+    await assert.rejects(next.resumeWithAnswer(loopId, { requestId: "wrong", response: "Proceed" }), /matching/);
+    assert.equal(host.starts.length, 0);
+    assert.equal((await inspect(project, loopId)).session.entry.loop_lineage.status, "paused");
+  } finally {
+    await reconnect.close();
+    await close();
+  }
+});
+
+test("a saved operator wait survives retirement and accepts one matching answer on a clean host", options, async () => {
+  const { project, supervisor, loopId, core, act, close } = setup(undefined, true);
+  const reconnect = client(project), host = new ControlledHost(), events: unknown[] = [];
+  let terminal = 0;
+  const next = new LoopForgeSupervisor({ host, loopforge: reconnect, workspace: project,
+    onTerminalResult: () => terminal++, onAudit: event => events.push(event) });
+  try {
+    await supervisor.start({ loopId, task: "Publish the approved release." });
+    await act("next", { evaluation: { decision: "continue", next_context: "same_invocation" } });
+    const question = await act("operator_assist", { operation: "request",
+      question: "Which release?", blocker: "Two releases remain." });
+    const { requestId } = JSON.parse(question.result.content![0]!.text!);
+    assert.ok(requestId);
+    await supervisor.pause();
+    await core.close();
+
+    await assert.rejects(next.resume({ loopId, invocationLost: true }), new RegExp(requestId));
+    const response = "RELEASE_B_APPROVED";
+    await assert.rejects(next.resumeWithAnswer(loopId, { requestId: requestId + "x", response }), /matching/);
+    assert.equal((await inspect(project, loopId)).session.entry.loop_lineage.status, "paused");
+    assert.equal(terminal, 0);
+    assert.equal(host.starts.length, 0);
+    await next.resumeWithAnswer(loopId, { requestId, response });
+    const launch = host.starts[0]!;
+    assert.equal(launch.metadata.round, 2);
+    assert.equal(launch.metadata.contextMode, "fresh_invocation");
+    assert.ok(launch.prompt.includes(response));
+    assert.ok(!JSON.stringify(events).includes(response));
+    assert.deepEqual(launch.metadata.submissionHandle, await live(reconnect, loopId));
+    await assert.rejects(next.handleAgentToolCall("loopforge_operator_assist", {}), /unavailable/);
+    const result = await next.handleAgentToolCall("loopforge_next", {
+      submissionHandle: launch.metadata.submissionHandle, evaluation: { decision: "complete" },
+    });
+    assert.equal(result.kind, "terminal");
+    assert.equal(terminal, 1);
+  } finally {
+    await next.stop("adapter_error");
+    await reconnect.close();
+    await close();
+  }
 });
 
 for (const withdrawFirst of [true, false]) test(

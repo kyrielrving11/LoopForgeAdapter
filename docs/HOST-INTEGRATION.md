@@ -109,6 +109,13 @@ the host, including outstanding work, and confirms the pause. No evaluation,
 completion or automatic successor is produced. An ordinary Stop with
 unfinished background work continues to wait for the host.
 
+If a process exits during assistance, a new supervisor can call
+`resumeWithAnswer(loopId, { requestId, response })` for one actual answer.
+The CLI equivalent is [cold resume with an answer file](./USER-GUIDE.md#answer-a-saved-question).
+This operation requires controlled handoff and never enables later assistance
+by itself. An ordinary resume that finds a pending question reports its ID.
+Keep any unacknowledged revisions at the issuer and reconcile them separately.
+
 The original settings and skill files are never rewritten. The launch
 snapshot can still contain operational helper commands and an explicit MCP
 configuration can contain credentials; treat local temporary files according

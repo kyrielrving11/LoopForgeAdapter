@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { InvocationHandle } from "../host/contracts.js";
 import type { TrustedRequest } from "../request-boundary.js";
-import { validBoundary, type McpToolResult } from "./loopforge-result.js";
+import { classifyLoopForgePromptResult, validBoundary, type McpToolResult } from "./loopforge-result.js";
 import { isHandle, singleObject, type BridgeCallResult, type Handle, type LoopForgeMcpClient } from "./bridge.js";
 
 type Cause = "start" | "resume" | "lost" | "successor" | "redo";
@@ -89,6 +89,16 @@ export class Handoff {
     if (native && prior?.instance && prior.instance.nativeId !== native)
       throw new Error("Wrong transcript for this loop");
     this.control = prior;
+  }
+
+  async answer(requestId: string, response: string): Promise<void> {
+    const result = await this.send({ action: "answer", requestId, response });
+    const reply = classifyLoopForgePromptResult(result);
+    if (reply.kind !== "prompt" || reply.metadata.ok !== true || reply.metadata.loopId !== this.loopId ||
+        !isHandle(reply.metadata.submissionHandle))
+      throw new Error("Operator answer unconfirmed. Check the saved request before retrying.");
+    // This is an in-place update for the retired invocation. Normal lost
+    // invocation recovery must build the opening before a new host sees it.
   }
 
   async prepare(handle: unknown, cause: Cause) {
