@@ -248,8 +248,7 @@ Each event gets an updated position, notices and read routes. Use
 updates and `select="restore"` only when you need the full snapshot.
 Use `select="handoff"` for the direct predecessor's report when available.
 You can pin a read to the current index with its `snapshotRef`. If the index
-expires, read it again. The memory notices point to `section="matches"`
-and `section="revisit"` for matched objects and review marks.
+expires, read it again. Use `section="revisit"` to read marked entries.
 Check withdrawn or unresolved inputs before acting. A mismatch stops recovery.
 Compression keeps the current invocation, round and attempt.
 

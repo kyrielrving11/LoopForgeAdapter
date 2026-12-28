@@ -69,7 +69,7 @@ class FakeLoopForge implements LoopForgeMcpClient {
     properties: {
         view: { enum: ["handle", "current", "inputs", "memory"] },
         select: { enum: ["task", "focus", "draft", "handoff", "restore", "directory", "active"] },
-        section: { enum: ["revisit", "matches", "changes"] },
+        section: { enum: ["revisit"] },
       },
   } }]; }
   async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown> & { content: Array<{ type: string; text: string }> }> {
@@ -558,7 +558,7 @@ for (const mode of ["held", "changed", "paused", "mismatch", "retired"] as const
           status: "running", ...version, work: { forOrientationOnly: true, deliveryRef: pointer.workDeliveryRef,
             selected: 0, updated: 0, continuingParts: 0, revalidationParts: 0, hardConstraints: 0,
             withdrawals: 0, unresolved: 0, retired: 0, scoped: false, relay: false, answers: 0, handoff: false,
-            retryPending: false, restored: false, heldDreams: 1, memoryEntries: 1, pendingChanges: 0, markedForReview: 0, objectMatches: 0,
+            retryPending: false, restored: false, heldDreams: 1, memoryEntries: 1, markedForReview: 0,
             read: { restore: { loopId, view: "current", select: "restore" },
       select: ["task", "focus", "handoff", "draft"], views: ["inputs", "memory", "history"] } } }] })] },
       { content: [json({ ...pointer, status: "running", submissionHandle: mode === "mismatch" ? original : current })] },

@@ -81,8 +81,8 @@ An accepted successor requires the matching commit receipt. A checkpoint
 redo requires a verified restore of the requested target. Rejection count
 never forces a new session. Choose a fresh successor with `continue` and `next_context="fresh_invocation"`.
 Each native compact event reads a fresh work index. The adapter returns the
-round, attempt, relevant notices and lookup routes. Counts point to
-`view="memory"` with `section="revisit"` or `section="matches"` when applicable.
+round, attempt, relevant notices and lookup routes. The review count points to
+`view="memory"` with `section="revisit"` when applicable.
 Use `view="current"` with
 `select="task"` for acceptance or `select="restore"` for the full working snapshot.
 

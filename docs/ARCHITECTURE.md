@@ -151,8 +151,7 @@ A changed version, unsupported view or missing fragment stops recovery.
 An effect-only Dream updates the expected handle. The host binds a fresh
 `setCompactReader` callback at each change of work version. It cannot use a
 cached prompt as the hook reply. The hook formats a position, counts and
-conditional read routes from an allowlist. Review marks and object matches
-carry counts and links. Full input text, summaries, notes,
+conditional read routes from an allowlist. A review count links to marked entries. Full input text, summaries, notes,
 command results and unknown fields stay out of its reply. The model can
 request a complete snapshot with `view="current", select="restore"`.
 

@@ -139,8 +139,7 @@ Dream 写入成功时默认返回简短回执和新句柄。`no_effect` 保留�
 普通拒收在当前会话内修复。每次压缩恢复时，适配器核对分支、轮次、尝试、工作标识和投递版本，
 只补充位置、必要提醒和查阅入口。若核对失败或读取期间收到新请求，本次恢复会中止。
 原始任务、验收、上轮报告、记忆正文和命令结果均不会被自动重发。
-若提示有待复查记忆或对象匹配，可用 `view="memory"` 配合 `section="revisit"` 或
-`section="matches"` 查询。
+若提示有待复查记忆，可用 `view="memory"` 配合 `section="revisit"` 查询。
 
 用 `loopforge_status(loopId, view="current")` 定位当前工作。加 `select="task"` 查任务声明和硬约束，
 加 `select="focus"` 查当前选中内容及更新，加 `select="handoff"` 查上轮作者报告。

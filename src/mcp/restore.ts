@@ -18,8 +18,8 @@ function includesAll(value: unknown, required: string[]): boolean {
  * material, cached prompts or unknown fields returned by a newer producer. */
 function orientation(loopId: string, round: number, attempt: number, work: Record<string, unknown>): string {
   for (const name of ["selected", "updated", "continuingParts", "revalidationParts", "unresolved",
-    "withdrawals", "retired", "hardConstraints", "answers", "heldDreams", "memoryEntries", "pendingChanges",
-    "markedForReview", "objectMatches"]) {
+    "withdrawals", "retired", "hardConstraints", "answers", "heldDreams", "memoryEntries",
+    "markedForReview"]) {
     if (work[name] !== 0 && !positive(work[name])) throw new Error("Invalid count in current work field " + name);
   }
   for (const name of ["retryPending", "restored", "handoff", "relay", "scoped"]) {
@@ -29,7 +29,6 @@ function orientation(loopId: string, round: number, attempt: number, work: Recor
       !includesAll(work.read.select, currentSelectors) || !includesAll(work.read.views, ["inputs", "memory"]))
     throw new Error("Missing work read route");
   if ((work.markedForReview as number) > (work.memoryEntries as number) ||
-      (work.objectMatches as number) > (work.memoryEntries as number) ||
       (work.handoff && (work.retryPending || work.restored)))
     throw new Error("Contradictory current work index");
   const lines = [
@@ -54,13 +53,11 @@ function orientation(loopId: string, round: number, attempt: number, work: Recor
       (work.unresolved ? " Verify unresolved inputs." : "") +
       (work.scoped ? " Respect request scope. Inactive and reference parts are for review only." : ""));
   if (work.handoff) lines.push("Use select=handoff for the previous author report.");
-  if (work.memoryEntries || work.heldDreams || work.pendingChanges)
+  if (work.memoryEntries || work.heldDreams)
     lines.push("Use view=memory for Loop Memory (" + work.memoryEntries +
       (work.memoryEntries === 1 ? " entry)." : " entries).") +
       (work.heldDreams ? " See select=draft for saved work." : "") +
-      (work.markedForReview ? " Marked for review (" + work.markedForReview + ") section=revisit." : "") +
-      (work.objectMatches ? " Object matches (" + work.objectMatches + ") section=matches." : "") +
-      (work.pendingChanges ? " Check section=changes." : ""));
+      (work.markedForReview ? " Marked for review (" + work.markedForReview + ") section=revisit." : ""));
   return lines.join("\n");
 }
 
@@ -75,7 +72,7 @@ export async function restoreCurrent(client: LoopForgeMcpClient, loopId: string,
   };
   if (!supports("view", ["handle", "current", "inputs", "memory"]) ||
       !supports("select", [...currentSelectors, "restore", "directory", "active"]) ||
-      !supports("section", ["changes", "matches", "revisit"]))
+      !supports("section", ["revisit"]))
     throw new Error("Missing current work read capabilities");
   const status = async (view: string, cursor?: string) => singleObject(
     await client.callTool("loopforge_status", { loopId, view, ...(cursor ? { cursor } : {}) }));

@@ -66,7 +66,7 @@ for (const reuseProcess of [false, true]) test(`Claude receives a fresh successo
           if (phase === 1) {
             original = current();
             return tool(1, { submissionHandle: original, delivery: "full",
-              memory_patch: { upsert: [{ id: "sample", text: revision }], expand: ["sample"] } });
+              memory_patch: { upsert: [{ id: "sample", text: revision }], display: [{ id: "sample", expanded: true }] } });
           }
           assert.ok(messages.includes(original!.transactionId!));
           assert.ok(messages.includes(revision));

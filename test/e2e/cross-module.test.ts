@@ -93,7 +93,8 @@ test("a trusted opening and later revisions leave round length and conversation 
     assert.equal(declared.requirements[0].localRef, directory[0].localRef);
     const prior = await live(core, loopId);
     const help = await supervisor.handleAgentToolCall("loopforge_status", { view: "help", topic: "memory" });
-    assert.match(JSON.stringify(help.result.content), /watch/);
+    assert.match(JSON.stringify(help.result.content), /section=changes and sourceRef/);
+    assert.doesNotMatch(JSON.stringify(help.result.content), /watch/);
     assert.deepEqual(await live(core, loopId), prior);
     assert.ok(events.some(e => e.view === "help"));
     assert.doesNotMatch(JSON.stringify(events), /original|topic|publication/);
@@ -305,23 +306,18 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     const observation = (await read("current", { select: "restore" }))[0].observations[0];
     assert.equal(observation.commandId, "imports");
     const id = "import-order";
-    const receipt = await dream({ upsert: [{ id, text: first, sources: [observation.ref] }],
-      watch: (["addition", "revision", "object"] as const).map(on =>
-        ({ op: "bind", id: "on-" + on, on, memoryId: id, ref: ref.localRef })) });
-    assert.deepEqual(receipt.dream.memory.registrations.map((r: { id: string }) => r.id).sort(),
-      ["on-addition", "on-object", "on-revision"]);
+    const receipt = await dream({ upsert: [{ id, text: first, sources: [observation.ref] }] });
     assert.equal(receipt.dream.memory.changed[0].expanded, false);
     assert.ok(!JSON.stringify(receipt).includes(first));
     await supervisor.receiveRequest(trace, 2);
-    const changes = await read("memory", { section: "changes" });
+    const changes = await read("memory", { section: "changes", sourceRef: ref.localRef });
     assert.equal(changes.length, 1);
     await dream({ opening: { scope: "held", items: [
       { kind: "observation", ref: observation.ref }, { kind: "memory", memoryId: id },
-      { kind: "change", ref: changes[0].through },
     ] } });
-    const watching = await host.compact!();
-    assert.ok(!watching.includes(first));
-    assert.match(watching, /section=changes/);
+    const orientation = await host.compact!();
+    assert.ok(!orientation.includes(first));
+    assert.doesNotMatch(orientation, /section=changes|pending changes/);
     const changed = await supervisor.receiveRequest(withdrawal, 3);
     assert.equal(changed.disposition, "in_place");
     const corrected = changed.work.prompt;
@@ -331,7 +327,6 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation",
       memory_patch: { show_next: [id], opening: { scope: "successor", items: [
         { kind: "observation", ref: observation.ref }, { kind: "memory", memoryId: id },
-        { kind: "change", ref: changes[0].through },
       ] } } } });
     const anchor = await live(core, loopId);
     for (let i = 0; i < 2; i++) {
@@ -354,7 +349,7 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     assert.equal(comparison[5].fields.configuration, "same");
     assert.ok(!("sample" in comparison[5].fields), "no fabricated measurement labels");
     assert.equal(numbers(), "10,10,10,", "comparison cannot execute the check");
-    await dream({ upsert: [{ id, text: updated }], shelve: [id] });
+    await dream({ upsert: [{ id, text: updated }], display: [{ id, expanded: false }] });
     const rejected = await act("next", { evaluation: { decision: "complete", memory_patch: {} } });
     const retry = classifyLoopForgeNextResult(rejected.result);
     assert.equal(retry.kind, "prompt");
