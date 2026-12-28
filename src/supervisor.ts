@@ -1,8 +1,7 @@
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { Handoff, InputRefused, type InputDelivery, type Incoming, type Work } from "./mcp/handoff.js";
 import { restoreCurrent } from "./mcp/restore.js";
-import { RequestBoundary, type AnswerReceipt, type TrustedRequest } from "./request-boundary.js";
+import { RequestBoundary, type TrustedRequest } from "./request-boundary.js";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason, TurnStop } from "./host/contracts.js";
@@ -71,7 +70,7 @@ export type SupervisorAuditEvent = (ToolAudit | {
   previousSessionHash?: string;
   currentSessionHash?: string;
 }) & {
-  cause?: "agent_restart_held" | "next_request" | "successor" | "redo";
+  cause?: "successor" | "redo";
   route?: string;
   sessionChanged?: boolean;
 };
@@ -188,17 +187,6 @@ export class LoopForgeSupervisor {
       if (this.handoff.hasQueuedInput && name !== "loopforge_status" && name !== "loopforge_replay")
         throw new Error("Pending input. Read current work and the live handle before retrying.");
     }
-    if (name === "loopforge_restart_held" || name === "loopforge_defer_restart") {
-      const deferred = name === "loopforge_defer_restart";
-      if (!this.handoff || !isDeepStrictEqual(args.submissionHandle, this.handoff.held) ||
-          Object.keys(args).length !== (deferred ? 2 : 1)) throw new Error("Invalid or stale restart request");
-      if (!deferred) return await this.restart(current, "agent_restart_held");
-      if (!this.requests) throw new Error("Trusted request receipts unavailable");
-      const scope = args.operation === "reserve" ? await this.handoff.requestScope() : null;
-      this.requests.preference(args.operation, scope);
-      return { kind: "deliver", invocationId: current.invocationId, result: { content: [{ type: "text",
-        text: JSON.stringify({ ok: true, operation: args.operation, lifetime: "supervisor session" }) }] } };
-    }
     const retained = this.handoff && name === "loopforge_next" ? current.takeRetainedPrompt?.() : undefined;
     const decision = await this.bridge.callAgentTool(name, args, retained);
     if (name === "loopforge_operator_assist" && this.handoff) {
@@ -295,7 +283,6 @@ export class LoopForgeSupervisor {
       if (this.capabilities?.controlledHandoff) {
         if (!this.loopforge.enableHosting || !this.loopforge.hostRequest || !this.host.updatePrompt)
           throw new Error("Controlled delivery requires host control and compact recovery");
-        if (this.trustedRequests && !this.host.freezeIdle) throw new Error("Missing trusted idle barrier");
         await this.loopforge.enableHosting();
         if (tool === "loopforge_resume") {
           if (typeof args.loopId !== "string") throw new Error("Missing loopId");
@@ -357,8 +344,7 @@ export class LoopForgeSupervisor {
     });
   }
 
-  /** The embedding delivers the returned work to the existing invocation
-   * when no replacement was requested. This API is never a model tool. */
+  /** The embedding delivers trusted changes in place. Only a lost host needs replacement. */
   async receiveRequest(input: TrustedRequest, sequence: number): Promise<
     InputDelivery | { disposition: "awaiting_answer"; incoming: { status: "not_received" } }
   > {
@@ -377,7 +363,7 @@ export class LoopForgeSupervisor {
           if (this.handoff !== handoff || this.requests !== requests) throw new Error("Inactive input channel");
           requests.check(sequence);
           if (handoff.holdRevision(message)) {
-            requests.record(message, sequence, false);
+            requests.record(sequence);
             resolve({ disposition: "awaiting_answer", incoming: { status: "not_received" } });
             return;
           }
@@ -385,7 +371,7 @@ export class LoopForgeSupervisor {
             throw new Error("Waiting for an operator answer. Retry this input after the answer.");
           try {
             const work = await handoff.receive(message);
-            requests.record(message, sequence, work.incoming.status === "stored");
+            requests.record(sequence);
             if (this.active && work.prompt !== null) this.refresh(this.active, work.submissionHandle);
             handoff.acceptInput(work, resolve, reject);
           } catch (error) {
@@ -411,34 +397,10 @@ export class LoopForgeSupervisor {
       return { disposition: "stored", incoming };
     if (!this.active) {
       // A revision invalidated the candidate while the old host was frozen.
-      await this.install(await handoff.prepare(handoff.held, requests.due ? "next_request" : "lost"));
+      await this.install(await handoff.prepare(handoff.held, "lost"));
       return { disposition: "delivered", incoming };
     }
-    if (!requests.due) return work ? { disposition: "in_place", incoming, work } : { disposition: "stored", incoming };
-    const switched = await this.switchIfIdle();
-    return { disposition: switched ? "delivered" : "waiting_for_idle", incoming };
-  }
-
-  /** Retry the outstanding switch after native tools drain. No input replay. */
-  resumeDeferred(): Promise<boolean> {
-    return this.runExclusive(() => this.switchIfIdle());
-  }
-
-  private async switchIfIdle(): Promise<boolean> {
-    const requests = this.requests;
-    if (!requests?.due || !this.active) return false;
-    try { this.host.freezeIdle!(this.active); }
-    catch { return false; }
-    await this.restart(this.active, "next_request");
-    return true;
-  }
-
-  confirmAnswer(receipt: AnswerReceipt): Promise<void> {
-    const event = { ...receipt };
-    return this.runExclusive(async () => {
-      if (!this.requests) throw new Error("Trusted answer receipts unavailable");
-      this.requests.confirm(event);
-    });
+    return work ? { disposition: "in_place", incoming, work } : { disposition: "stored", incoming };
   }
 
   private compactClient(invocation: InvocationHandle): LoopForgeMcpClient {
@@ -470,15 +432,14 @@ export class LoopForgeSupervisor {
     }));
   }
 
-  private async restart(current: InvocationHandle, cause: "agent_restart_held" | "next_request" | "successor" | "redo",
-      result: McpToolResult = { content: [] }): Promise<AgentToolResult> {
+  private async launchSuccessor(current: InvocationHandle, cause: "successor" | "redo",
+      result: McpToolResult): Promise<AgentToolResult> {
     const owner = this.handoff!;
     try {
       const prepared = await owner.prepare(owner.held, cause);
       const next = await this.install(prepared, current);
       this.audit({
-        type: "handoff_result", tool: cause === "agent_restart_held" ? "loopforge_restart_held" :
-          cause === "next_request" ? "trusted_input" : "loopforge_next",
+        type: "handoff_result", tool: "loopforge_next",
         cause, route: "confirmed", invocationLost: false, claudeResumeUsed: false,
         previousSessionHash: this.sessionHash(current.sessionId), currentSessionHash: this.sessionHash(next.sessionId),
         sessionChanged: current.sessionId !== next.sessionId, promptUtf8Bytes: Buffer.byteLength(prepared.prompt),
@@ -511,7 +472,6 @@ export class LoopForgeSupervisor {
       this.refresh(next, this.handoff!.held);
       // A confirmed clean context covers any switch that is already due,
       // including one that coincided with a fresh successor.
-      this.requests?.consumed();
       return next;
     } catch (error) {
       if (next) await this.retire(next, "adapter_error", control.server);
@@ -635,11 +595,10 @@ export class LoopForgeSupervisor {
         if (this.handoff) {
           const metadata = decision.classification.metadata;
           const cause = metadata.contextReason === "recovery_redo" ? "redo" : "successor";
-          if (cause === "redo") this.requests?.resetScope();
           if (cause === "successor" && this.pauseBeforeSuccessor)
             return this.scheduleSuccessor(this.handoff, current, metadata, decision.result);
           this.handoff.track(metadata.submissionHandle);
-          return this.restart(current, cause, decision.result);
+          return this.launchSuccessor(current, cause, decision.result);
         }
         if (this.host.replaceInvocation && this.activeControl && this.activeControlEndpoint) {
           try {
@@ -703,7 +662,7 @@ export class LoopForgeSupervisor {
       this.successorPaused = true;
       return { kind: "paused", previousInvocationId: current.invocationId, result };
     }
-    return this.restart(current, "successor", result);
+    return this.launchSuccessor(current, "successor", result);
   }
 
   private async pauseSuccessor(current: InvocationHandle): Promise<void> {
@@ -801,20 +760,7 @@ export class LoopForgeSupervisor {
   }
 
   protected async agentTools(): Promise<McpToolDefinition[]> {
-    const tools = await this.bridge.listAgentTools();
-    const schema = tools.find(t => t.name === "loopforge_next")?.inputSchema as
-      { properties?: { submissionHandle?: unknown } } | undefined;
-    const submissionHandle = schema?.properties?.submissionHandle;
-    if (this.handoff && submissionHandle) {
-      tools.push({ name: "loopforge_restart_held",
-        description: "Open a clean conversation now for this same held work. No submission, retry or new round.",
-        inputSchema: { type: "object", properties: { submissionHandle }, required: ["submissionHandle"], additionalProperties: false } });
-      if (this.requests) tools.push({ name: "loopforge_defer_restart",
-        description: "Reserve a clean conversation for the first distinct request after confirmed reply, or cancel. This supervisor session only.",
-        inputSchema: { type: "object", properties: { submissionHandle, operation: { type: "string", enum: ["reserve", "cancel"] } },
-          required: ["submissionHandle", "operation"], additionalProperties: false } });
-    }
-    return tools;
+    return this.bridge.listAgentTools();
   }
 
   private async handleControlRequest(request: BridgeControlRequest): Promise<BridgeControlResponse> {

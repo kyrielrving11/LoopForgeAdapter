@@ -283,11 +283,6 @@ export class ClaudeCodeDriver implements HostDriver {
     return this.runtime.beginToolCall(name, admission);
   }
 
-  freezeIdle(handle: InvocationHandle): void {
-    if (!this.runtime) throw new Error("Claude invocation handle is inactive");
-    this.runtime.freezeIdle(handle);
-  }
-
   updatePrompt(handle: InvocationHandle, prompt: HeldPrompt): void {
     if (!this.runtime?.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
     this.runtime.updatePrompt(handle, prompt);

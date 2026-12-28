@@ -75,8 +75,8 @@ test("a trusted opening and later revisions leave round length and conversation 
       token: env.LOOPFORGE_ADAPTER_CONTROL_TOKEN! });
     try {
       const tools = await bridge.listTools();
-      assert.ok(tools.some(t => t.name === "loopforge_restart_held"));
-      assert.ok(tools.some(t => t.name === "loopforge_defer_restart"));
+      assert.ok(!tools.some(t => t.name === "loopforge_restart_held"));
+      assert.ok(!tools.some(t => t.name === "loopforge_defer_restart"));
       const fields = JSON.stringify(tools.find(t => t.name === "loopforge_next")?.inputSchema);
       for (const key of ["recovery", "currentUserInstruction", "complete", "same_invocation", "fresh_invocation"])
         assert.ok(fields.includes(key), key);
@@ -104,15 +104,12 @@ test("a trusted opening and later revisions leave round length and conversation 
     assert.equal(revised.withdrawn.length, 1);
     assert.equal((await read("inputs", { select: "directory" })).length, 3);
     assert.deepEqual((await inspect(project, loopId)).rounds, []);
-    assert.equal((await act("restart_held")).kind, "handoff");
-    assert.ok(!host.starts.at(-1)!.prompt.includes(permission));
-    assert.ok(host.starts.at(-1)!.prompt.includes(revoke));
     for (const [next_context, kind] of [["same_invocation", "deliver"], ["fresh_invocation", "handoff"]]) {
       assert.equal((await act("next", { evaluation: { decision: "continue", next_context, memory_patch: {} } })).kind, kind);
     }
     assert.equal((await act("next", { evaluation: { decision: "complete", memory_patch: {} } })).kind, "terminal");
     assert.deepEqual((await inspect(project, loopId)).rounds, [1, 2, 3]);
-    assert.equal(host.starts.length, 3);
+    assert.equal(host.starts.length, 2);
   } finally { await close(); }
 });
 
@@ -230,7 +227,7 @@ test("a short Dream refreshes the host without exposing a marked note until requ
   } finally { await close(); }
 });
 
-test("independent reads, compaction and held restarts remain distinguishable through a real core", options, async () => {
+test("independent reads, compaction and committed successors remain distinguishable through a real core", options, async () => {
   const events: Array<Record<string, unknown>> = [];
   const { supervisor, host, loopId, act, dream, close } = setup(e => events.push(e));
   try {
@@ -240,17 +237,17 @@ test("independent reads, compaction and held restarts remain distinguishable thr
     await host.compact!();
     await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory", section: "directory" });
     await host.compact!();
-    await act("restart_held");
+    await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
     assert.equal(await supervisor.pause({ invocation: first, event: { type: "turn_ended", reason: "response_completed" } }), undefined);
     assert.ok(supervisor.activeInvocation && supervisor.activeInvocation !== first);
     const results = events.filter(e => e.type === "tool_result");
     assert.deepEqual(results.filter(e => e.origin === "compact").map(e => e.view),
       ["handle", "current", "handle", "handle", "current", "handle"]);
     assert.deepEqual(results.filter(e => e.origin === "agent").map(e => e.tool),
-      ["loopforge_dream", "loopforge_status", "loopforge_restart_held"]);
+      ["loopforge_dream", "loopforge_status", "loopforge_next"]);
     assert.equal(results.find(e => e.view === "memory")?.section, "directory");
-    assert.deepEqual(events.filter(e => e.type === "handoff_result").map(e => e.cause), ["agent_restart_held"]);
-    assert.equal(events.filter(e => e.type === "next_result").length, 0);
+    assert.deepEqual(events.filter(e => e.type === "handoff_result").map(e => e.cause), ["successor"]);
+    assert.equal(events.filter(e => e.type === "next_result").length, 1);
     assert.doesNotMatch(JSON.stringify(events), /Private research input|internal-note|transactionId/);
     const paused = await supervisor.pause();
     const receipt = JSON.parse(paused!.content![0]!.text!);
@@ -308,20 +305,17 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
       { kind: "change", ref: changes[0].through },
     ] } });
     assert.ok(!(await host.compact!()).includes(first));
-    let incoming: Promise<unknown> | undefined;
-    host.beforeDelivery = () => {
-      host.beforeDelivery = undefined;
-      incoming = supervisor.receiveRequest(withdrawal, 3);
-    };
-    await assert.rejects(act("restart_held"), /Superseded/);
-    await incoming;
-    const corrected = host.starts.at(-1)!.prompt;
-    for (const marker of [first, requirement, revoke, trace.original, observation.ref]) assert.ok(corrected.includes(marker), marker);
-    assert.ok(!corrected.includes(permission));
+    const changed = await supervisor.receiveRequest(withdrawal, 3);
+    assert.equal(changed.disposition, "in_place");
+    const corrected = changed.work.prompt;
+    assert.ok(corrected.includes(revoke) && !corrected.includes(permission));
     assert.equal(numbers(), "10,");
     assert.deepEqual((await inspect(project, loopId)).rounds, []);
-    await act("next", { evaluation: { decision: "continue", next_context: "same_invocation",
-      memory_patch: { show_next: [id], opening: { scope: "successor", items: [{ kind: "observation", ref: observation.ref }] } } } });
+    await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation",
+      memory_patch: { show_next: [id], opening: { scope: "successor", items: [
+        { kind: "observation", ref: observation.ref }, { kind: "memory", memoryId: id },
+        { kind: "change", ref: changes[0].through },
+      ] } } } });
     const anchor = await live(core, loopId);
     for (let i = 0; i < 2; i++) {
       const compact = await host.compact!();
@@ -329,7 +323,6 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
       assert.ok(!compact.includes(permission));
     }
     assert.deepEqual(await live(core, loopId), anchor);
-    await act("restart_held");
     assert.ok(host.starts.at(-1)!.prompt.includes(observation.ref));
     assert.equal(numbers(), "10,10,10,");
     const r1 = (await read("history", { round: 1 }))[0];
@@ -350,7 +343,6 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     assert.ok(retry.prompt.includes(revoke));
     assert.ok(!retry.prompt.includes(first));
     assert.equal(numbers(), "10,10,10,10,");
-    await act("restart_held");
     const after = await host.compact!();
     assert.ok(after.includes(revoke) && !after.includes(permission) && !after.includes(first));
     assert.ok(JSON.stringify(await read("memory", { memoryId: id })).includes(updated));
@@ -375,7 +367,7 @@ test("B6 two arrivals during one frozen switch must reach the same replacement b
       host.beforeDelivery = undefined;
       edits = Promise.all([supervisor.receiveRequest(trace, 2), supervisor.receiveRequest(withdrawal, 3)]);
     };
-    await assert.rejects(act("restart_held"), /Superseded/);
+    await assert.rejects(act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } }), /Superseded/);
     await edits;
     const replacement = host.starts.at(-1)!;
     assert.equal(host.starts.length, 3);
@@ -423,7 +415,7 @@ test("B6 publication reply races withdrawal: a confirmed but outdated candidate 
       if (!revision && command.action === "activate") revision = supervisor.receiveRequest(withdrawal, 2);
       return reply;
     };
-    await assert.rejects(act("restart_held"), /Superseded/);
+    await assert.rejects(act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } }), /Superseded/);
     await revision;
     assert.ok(host.starts.at(-1)!.prompt.includes(revoke));
     assert.ok(!(await host.compact!()).includes(permission));
@@ -473,7 +465,7 @@ test("B6 a correction after uncertain host termination cannot silently start a r
     await supervisor.start({ loopId, task: "Only one host can execute." });
     await supervisor.receiveRequest(order, 1);
     host.stopInvocation = async () => { throw new Error("Unconfirmed retirement"); };
-    await assert.rejects(act("restart_held"), /Unconfirmed retirement/);
+    await assert.rejects(act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } }), /Unconfirmed retirement/);
     const received = await supervisor.receiveRequest(withdrawal, 2);
     assert.equal(host.starts.length, 1);
     assert.equal(received.disposition, "stored");
@@ -482,23 +474,19 @@ test("B6 a correction after uncertain host termination cannot silently start a r
   } finally { await close(); }
 });
 
-test("B6 a deferred restart absorbs a concurrent supplement without switching early or twice", options, async () => {
-  const { loopId, supervisor, host, act, close } = setup();
+test("B6 a request and its concurrent supplement arrive in place", options, async () => {
+  const { loopId, supervisor, host, close } = setup();
   try {
     await supervisor.start({ loopId, task: "Queue a request, then add a trace." });
     await supervisor.receiveRequest(order, 1);
-    await act("defer_restart", { operation: "reserve" });
-    await supervisor.confirmAnswer({ source: "desk", requestId: order.requestId, sequence: 2 });
     const newer = { ...order, sourceKey: key("U19"), requestId: "job-2" };
     const extra = { ...trace, sourceKey: key("trace-2"), requestId: newer.requestId,
       relation: { kind: "supplement" as const, target: newer.sourceKey } };
     const [first, last] = await Promise.all([supervisor.receiveRequest(newer, 3), supervisor.receiveRequest(extra, 4)]);
     assert.equal(first.disposition, "stored");
-    assert.equal(last.disposition, "delivered");
-    assert.equal(host.starts.length, 2);
-    assert.ok(host.starts.at(-1)!.prompt.includes(extra.original));
-    assert.equal(host.starts.at(-1)!.metadata.contextReason, "next_request");
-    assert.equal(await supervisor.resumeDeferred(), false);
+    assert.equal(last.disposition, "in_place");
+    assert.equal(host.starts.length, 1);
+    assert.ok(last.work.prompt.includes(extra.original));
   } finally { await close(); }
 });
 
@@ -530,7 +518,7 @@ for (const outcome of ["accepted", "refused", "unknown"] as const) test(
       assert.equal(result.disposition, "in_place");
       const ref = result.incoming.localRef;
       assert.equal(await send("D7", ref, version(), outcome !== "refused"), "no_reply");
-      await act("restart_held");
+      await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
       const lookup = outcome === "unknown" ? "unknown" :
         receipts().some(r => r.operation === "D7" && r.ref === ref) ? "accepted" : "refused";
       assert.equal(lookup, outcome);
@@ -609,19 +597,14 @@ test("B6 queued withdrawal wins before dispatch of an otherwise valid completion
   } finally { await close(); }
 });
 
-test("B6 an actual clean successor also satisfies an already due request switch", options, async () => {
+test("B6 a new request stays in place until a committed fresh successor", options, async () => {
   const { loopId, supervisor, host, act, close } = setup();
   try {
     await supervisor.start({ loopId, task: "Recheck the next request." });
     await supervisor.receiveRequest(order, 1);
-    await act("defer_restart", { operation: "reserve" });
-    await supervisor.confirmAnswer({ source: "desk", requestId: order.requestId, sequence: 2 });
-    host.busy = true;
     const arrival = await supervisor.receiveRequest({ ...order, requestId: "job-2", sourceKey: key("U19") }, 3);
-    assert.equal(arrival.disposition, "waiting_for_idle");
-    host.busy = false;
+    assert.equal(arrival.disposition, "in_place");
     await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
-    assert.equal(await supervisor.resumeDeferred(), false);
     assert.equal(host.starts.length, 2);
     assert.equal(host.starts[1]!.metadata.contextReason, "agent_requested");
   } finally { await close(); }
@@ -642,27 +625,6 @@ test("B6 a conflicting held revision cannot release the pre-revision assistance 
       { operation: "respond", requestId, response: "FIXTURE_B", submissionHandle: handle }),
       /Trusted input not received|conflict/i);
     assert.equal(supervisor.activeInvocation, undefined);
-  } finally { await close(); }
-});
-
-test("a request reservation follows the same active scope as a request opening", options, async () => {
-  const { supervisor, act, loopId, close } = setup();
-  try {
-    await supervisor.start({ loopId, task: "Respect the current request scope." });
-    await supervisor.receiveRequest(order, 1);
-    await supervisor.receiveRequest(withdrawal, 2);
-    await act("defer_restart", { operation: "reserve" });
-    await act("defer_restart", { operation: "cancel" });
-    await supervisor.receiveRequest({ ...withdrawal, sourceKey: key("U19"),
-      relation: { kind: "withdraw", target: order.sourceKey, range: { partIds: ["local"] } } }, 3);
-    await assert.rejects(act("defer_restart", { operation: "reserve" }), /No confirmed request/);
-    const stale = await supervisor.receiveRequest(trace, 4);
-    assert.equal(stale.disposition, "in_place");
-    assert.ok(stale.work.prompt.includes("Unresolved operator input"));
-    await assert.rejects(act("defer_restart", { operation: "reserve" }), /No confirmed request/);
-    await supervisor.receiveRequest({ ...order, sourceKey: key("U20"), requestId: "job-2" }, 5);
-    await supervisor.receiveRequest({ ...trace, sourceKey: key("foreign"), requestId: "other" }, 6);
-    await assert.rejects(act("defer_restart", { operation: "reserve" }), /No confirmed request/);
   } finally { await close(); }
 });
 

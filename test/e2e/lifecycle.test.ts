@@ -453,7 +453,7 @@ test("resume surfaces a committed terminal result without starting another Agent
   }
 });
 
-test("controlled L2 and L1 same-round restart, compact reads, stale peer and lost activation reply",
+test("controlled fresh successor and L1 continuation, compact reads, stale peer and lost activation reply",
   { skip: lifecycleE2eSkip }, async () => {
   const project = workspace(), loopId = randomUUID();
   const core = client(project), outsider = client(project);
@@ -475,14 +475,14 @@ test("controlled L2 and L1 same-round restart, compact reads, stale peer and los
     assert.deepEqual(await live(core, loopId), first);
     const previous = (await request({ action: "inspect", loopId })).control as Record<string, unknown>;
     drop = true;
-    const restart = await supervisor.handleAgentToolCall("loopforge_restart_held", { submissionHandle: first });
+    const restart = await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: first,
+      evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
     assert.equal(restart.kind, "handoff");
-    assert.equal(host.starts[1]!.metadata.contextReason, "agent_restart_held");
+    assert.equal(host.starts[1]!.metadata.contextReason, "agent_requested");
     await assert.rejects(oldCompact(), /inactive/);
     const second = await live(core, loopId);
-    assert.equal(second.roundId, first.roundId);
+    assert.notEqual(second.roundId, first.roundId);
     assert.notEqual(second.transactionId, first.transactionId);
-    await assert.rejects(supervisor.handleAgentToolCall("loopforge_restart_held", { submissionHandle: first }), /stale/);
     await assert.rejects(outsider.callTool("loopforge_resume", { loopId }), /Inactive host/);
     // Supply a current work handle but the old transport ownership.
     const stale = core as unknown as { generation: number; instanceId: string };
@@ -499,10 +499,8 @@ test("controlled L2 and L1 same-round restart, compact reads, stale peer and los
       evaluation: { decision: "continue", next_context: "same_invocation", output_summary: "Incomplete analysis.", memory_patch: {} } });
     assert.equal(submit.kind, "deliver");
     assert.match(await host.compact!(), /unfinished analysis/);
-    await supervisor.handleAgentToolCall("loopforge_restart_held", { submissionHandle: await live(core, loopId) });
-    assert.equal(host.starts[2]!.metadata.level, "l2");
-    assert.equal(host.starts[2]!.metadata.round, 2);
-    assert.deepEqual((await inspect(project, loopId)).rounds, [1]);
+    assert.equal(host.starts.length, 2);
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1, 2]);
   } finally {
     await supervisor.stop().catch(() => undefined);
     await Promise.all([core.close(), outsider.close()]);
@@ -510,38 +508,22 @@ test("controlled L2 and L1 same-round restart, compact reads, stale peer and los
   }
 });
 
-test("trusted answer order, early and duplicate requests, cancellation and revision during handoff",
+test("trusted input order, duplicate and revision during successor handoff",
   { skip: lifecycleE2eSkip }, async () => {
   const project = workspace(), loopId = randomUUID();
   const core = client(project), host = new ControlledHost();
   const supervisor = new LoopForgeSupervisor({ host, loopforge: core, workspace: project, trustedRequests: true });
   const input = (id: string) => ({ sourceKey: { source: "desk", messageId: id, revision: "1" },
     requestId: id, original: "Check " + id, relation: { kind: "new" as const } });
-  const preference = async (operation: string) => supervisor.handleAgentToolCall("loopforge_defer_restart",
-    { operation, submissionHandle: await live(core, loopId) });
   try {
     await supervisor.start({ loopId, task: "Handle incoming edits." });
     await supervisor.receiveRequest(input("Q17"), 1);
-    await preference("reserve");
     await supervisor.receiveRequest(input("Q18"), 2);
-    await supervisor.confirmAnswer({ requestId: "Q17", source: "desk", sequence: 3 });
-    await supervisor.receiveRequest(input("Q18"), 4);
-    await supervisor.receiveRequest({ ...input("extra"), relation: { kind: "supplement", target: input("Q17").sourceKey } }, 5);
-    assert.equal(host.starts.length, 1);
-    host.busy = true;
-    const queued = await supervisor.receiveRequest(input("Q19"), 6);
-    assert.equal(queued.disposition, "waiting_for_idle");
-    assert.equal(host.starts.length, 1);
-    host.busy = false;
-    assert.equal(await supervisor.resumeDeferred(), true);
-    assert.equal(await supervisor.resumeDeferred(), false);
-    assert.equal(host.starts.length, 2);
-    assert.equal(host.starts[1]!.metadata.contextReason, "next_request");
-    await preference("reserve");
-    await preference("cancel");
-    await supervisor.confirmAnswer({ requestId: "Q19", source: "desk", sequence: 7 });
+    await assert.rejects(supervisor.receiveRequest(input("Q18"), 2), /Unknown event order/);
+    const duplicate = await supervisor.receiveRequest(input("Q18"), 4);
+    assert.equal(duplicate.incoming.status, "duplicate");
     await supervisor.receiveRequest(input("Q20"), 8);
-    assert.equal(host.starts.length, 2);
+    assert.equal(host.starts.length, 1);
     let correction: Promise<unknown> | undefined;
     host.beforeDelivery = () => {
       host.beforeDelivery = undefined;
@@ -549,12 +531,13 @@ test("trusted answer order, early and duplicate requests, cancellation and revis
         sourceKey: { ...input("Q20").sourceKey, revision: "2" },
         relation: { kind: "replace", target: input("Q20").sourceKey, range: { whole: true } } }, 9);
     };
-    await assert.rejects(supervisor.handleAgentToolCall("loopforge_restart_held",
-      { submissionHandle: await live(core, loopId) }), /Superseded/);
+    await assert.rejects(supervisor.handleAgentToolCall("loopforge_next",
+      { submissionHandle: await live(core, loopId), evaluation: {
+        decision: "continue", next_context: "fresh_invocation", memory_patch: {} } }), /Superseded/);
     await correction;
-    assert.equal(host.starts.length, 4);
-    assert.match(await host.compact!(), /Use corrected data/);
-    assert.deepEqual((await inspect(project, loopId)).rounds, []);
+    assert.equal(host.starts.length, 3);
+    assert.match(host.starts.at(-1)!.prompt, /Use corrected data/);
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1]);
   } finally {
     await supervisor.stop().catch(() => undefined);
     await core.close();

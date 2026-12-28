@@ -90,9 +90,6 @@ export interface HostDriver {
   stopInvocation(handle: InvocationHandle, reason: InvocationStopReason): Promise<void>;
   /** Validate one-use execution ownership before forwarding; release on reply. */
   beginToolCall?(handle: InvocationHandle, name: string, admission?: string): () => void;
-  /** Block new work for a trusted event that arrives outside a tool call.
-   * Refuse while work is in flight. Replacement retires this boundary. */
-  freezeIdle?(handle: InvocationHandle): void;
   /** Replace the volatile held prompt used if this session is compacted. */
   updatePrompt?(handle: InvocationHandle, prompt: HeldPrompt): void;
   /** Retire the old context and confirm the replacement session and input. */

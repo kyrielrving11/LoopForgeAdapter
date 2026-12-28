@@ -163,12 +163,6 @@ export class ClaudeRuntime {
     };
   }
 
-  freezeIdle(handle: InvocationHandle): void {
-    if (handle !== this.active || this.expected || this.delivery || this.retiring || this.exited || !this.execution)
-      throw new Error("Claude invocation cannot be frozen");
-    this.execution.freezeIdle();
-  }
-
   assertReplacement(handle: InvocationHandle, input: InvocationInput): void {
     if (handle !== this.active || this.expected || this.delivery || this.exited || this.retiring) throw new Error("Claude invocation cannot be replaced");
     if (path.resolve(input.workspace) !== this.workspace) throw new Error("Claude runtime cannot change workspace");
@@ -491,8 +485,8 @@ export class ClaudeRuntime {
         const output = this.execution!.preTool(event);
         if (!event.agent_id && !output.hookSpecificOutput) this.active?.resumeWork();
         if (event.agent_id) this.active?.observeStop(this.execution!.turnState);
-        if (output.adapterAdmission && event.tool_use_id && ["loopforge_next", "loopforge_restart_held"].some(
-          name => event.tool_name === `mcp__${this.options.bridgeServerName}__${name}`)) {
+        if (output.adapterAdmission && event.tool_use_id &&
+            event.tool_name === `mcp__${this.options.bridgeServerName}__loopforge_next`) {
           output.pendingToolIds = this.execution!.pendingToolIds(event.tool_use_id);
           output.pendingLaunches = this.execution!.pendingLaunches();
         }

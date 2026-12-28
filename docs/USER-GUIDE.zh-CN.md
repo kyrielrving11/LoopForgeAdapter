@@ -102,7 +102,7 @@ Agent 编写轮次提交。LoopForge 字段含义以其实时工具 schema、提
 | 情况 | 应当怎样继续 |
 | --- | --- |
 | 对话刚被压缩 | 适配器读回同一快照的 `current`，前后核对句柄和执行者。轮次、尝试和会话都不变。 |
-| 想换个干净对话继续本次尝试 | 模型可调用 `loopforge_restart_held`，沿用工作区，无需交轮。 |
+| 希望用干净会话接手后续工作 | 交轮时使用 `continue` 并选择 `next_context="fresh_invocation"`。 |
 | 阶段工作已完成，整体任务未完成 | 由模型在 `continue` 中选择下一轮是否沿用对话。选择 `fresh_invocation` 才要求下一轮重开。 |
 | 等待可以补充的人工信息 | 可用 `loopforge_operator_assist` 暂停并接收答复。`blocked` 会结束本次 loop。 |
 | 没收到提交回包，或接管未确认 | 先核对会话、提交记录和外部回执，避免重复执行已经完成的动作。 |
@@ -133,10 +133,7 @@ L2 标记。如果新旧句柄属于同一个 LoopForge 会话和轮次，且没
 适配器会在当前 Claude 会话内更新提示。下一次提交请使用最新返回的
 `submissionHandle`。
 
-模型可以用 `loopforge_restart_held` 和最新的 `submissionHandle` 主动同轮重开。
-普通拒收不会强制更换会话。每次确认压缩时，适配器通过 `view="current"`
-重新取回当前工作，并在读取前后核对版本。只有接入可信请求和答复回执的宿主才
-开放 `loopforge_defer_restart`。独立 CLI 无法确认业务答复，因此隐藏这一工具。
+普通拒收在当前会话内修复。压缩恢复时，适配器在读取前后核对工作版本。
 
 ### 可信宿主提供首份委托
 
@@ -152,7 +149,7 @@ L2 标记。如果新旧句柄属于同一个 LoopForge 会话和轮次，且没
 或早先轮次的收据都无法通过检查。
 
 调度程序可通过 `pauseBeforeSuccessor(round)` 在模型提交并选择新会话后暂停，
-确认 `pausedAtSuccessor` 才可交给下一位执行者。普通续轮、同轮重开和回滚
+确认 `pausedAtSuccessor` 才可交给下一位执行者。普通续轮和回滚
 保持独立。模型可通过 `loopforge_status(view="help")` 按需查询参数用法。
 
 ## 4. 暂停和恢复
@@ -221,7 +218,7 @@ session ID 以供后续恢复。
 | `compaction` | 原生 PostCompact 报告完成压缩，触发方式为 auto、manual 或 unknown。auto 也可能包含空闲压缩 |
 | `compact` | SessionStart 恢复请求的 observed、prepared 或 blocked。同一会话以 sequence 配对。prepared 只说明已经构造恢复内容 |
 | `adapter_audit` 的 tool_call 和 tool_result | 按 call 配对。origin 为 agent 时来自模型工具入口，为 compact 时来自适配器恢复读取。只记录工具类型、枚举选择、是否分页、耗时和文本字节数等，不保存查询值、摘要、回包或记忆正文 |
-| `handoff_result` 与 `next_result` | 前者记录受控交接及实际开场摘要，后者记录 next 的选择和分派。两者可对应同一次交接。同轮重开也能产生 handoff_result |
+| `handoff_result` 与 `next_result` | 前者记录受控交接及实际开场摘要，后者记录 next 的选择和分派。两者可对应同一次交接。 |
 | `turn_waiting`、`turn_ended` 与 `pause_result` | 分别表示等待在途操作、可处理的回答结束和暂停结果。unconfirmed 表示工作身份不足以确认结束。退出码或暂停记录不能替代独立验收 |
 
 不要将压缩通知和恢复请求相加。没有原生触发记录时，不能仅凭恢复请求推断自动压缩。

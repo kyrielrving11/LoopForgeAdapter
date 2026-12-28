@@ -120,15 +120,13 @@ export class StagedSupervisor extends LoopForgeSupervisor {
 
   protected override async agentTools() {
     return (await super.agentTools())
-      .filter(tool => tool.name !== "loopforge_restart_held" && tool.name !== "loopforge_defer_restart")
       .map(tool => stageTool(this.stage, tool));
   }
 
   protected override async dispatchAgentTool(current: InvocationHandle, name: string,
       args: Record<string, unknown>): Promise<AgentToolResult> {
-    if (name === "loopforge_restart_held" || name === "loopforge_defer_restart" ||
-        (name === "loopforge_next" && ("currentUserInstruction" in args || "recovery" in args ||
-          !acceptsStageSubmission(this.stage, args.evaluation)))) {
+    if (name === "loopforge_next" && ("currentUserInstruction" in args || "recovery" in args ||
+          !acceptsStageSubmission(this.stage, args.evaluation))) {
       return { kind: "deliver", invocationId: current.invocationId, result: {
         isError: true, content: [{ type: "text", text: stageContract(this.stage) }],
       } };

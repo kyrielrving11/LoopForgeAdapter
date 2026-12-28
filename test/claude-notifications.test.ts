@@ -74,7 +74,7 @@ test("quoted output, wrong origin, child, stale launch, and missing or ambiguous
     direct(body.replace("</tool-use-id>", "</tool-use-id><tool-use-id>other</tool-use-id>")));
   await reconcile();
   assert.equal(boundary.turnState, "pending");
-  assert.throws(() => boundary.freezeIdle(), /in flight/);
+  assert.equal(boundary.canReplace(), false);
   write(row);
   const pending = boundary.pendingLaunches();
   assert.deepEqual(await confirmedBackgroundTasks({ ...raw, session_id: "other" }, pending), []);
@@ -99,15 +99,15 @@ test("partial native records stay pending until complete, including on an unfini
   appendFileSync(raw.transcript_path, line.slice(-5) + "\n");
   await reconcile();
   assert.equal(boundary.turnState, "idle");
-  boundary.freezeIdle();
+  assert.ok(boundary.canReplace());
 });
 
-test("a poll is not a launch and only the result of the matching task can authorize restart", t => {
+test("a poll is not a launch and only the result of the matching task can authorize submission", t => {
   const { raw, boundary, launch } = fixture(t);
   launch("job", "launch");
-  const token = boundary.preTool({ ...raw, hook_event_name: "PreToolUse", tool_name: "mcp__test__loopforge_restart_held",
+  const token = boundary.preTool({ ...raw, hook_event_name: "PreToolUse", tool_name: "mcp__test__loopforge_next",
     tool_use_id: "restart" }).adapterAdmission as string;
-  const begin = () => boundary.begin("loopforge_restart_held", token);
+  const begin = () => boundary.begin("loopforge_next", token);
   const poll = (tool_response: Record<string, unknown>, tool_name = "TaskOutput") => {
     boundary.observe(normalizeClaudeHookInput({ ...raw, hook_event_name: "PostToolUse", tool_name,
       tool_use_id: "query", tool_input: { task_id: "job" }, tool_response }));

@@ -7,11 +7,11 @@ export function label(value: unknown, allowed: readonly string[]): string {
 const views = ["session", "loop", "all", "audit", "explain", "handle", "current", "inputs", "memory", "history", "help"];
 const sections = ["directory", "all", "revisions", "links", "changes", "matches", "revisit", "delivery"];
 const tools = ["loopforge_status", "loopforge_replay", "loopforge_next", "loopforge_dream",
-  "loopforge_checkpoint", "loopforge_operator_assist", "loopforge_restart_held", "loopforge_defer_restart"];
+  "loopforge_checkpoint", "loopforge_operator_assist"];
 
 export function contextReason(value: unknown): string {
   return label(value, ["first_round", "agent_requested", "agent_continuation", "recovery_redo",
-    "enforcement_retry", "agent_restart_held", "next_request", "invocation_recovery"]);
+    "enforcement_retry", "invocation_recovery"]);
 }
 
 export type ToolAudit = {

@@ -5,7 +5,7 @@ import type { TrustedRequest } from "../request-boundary.js";
 import type { McpToolResult } from "./loopforge-result.js";
 import { isHandle, singleObject, type BridgeCallResult, type Handle, type LoopForgeMcpClient } from "./bridge.js";
 
-type Cause = "start" | "resume" | "lost" | "successor" | "redo" | "agent_restart_held" | "next_request";
+type Cause = "start" | "resume" | "lost" | "successor" | "redo";
 type Instance = { instanceId: string; nativeId: string; pid: number };
 interface Control {
   phase: "active" | "prepared" | "released" | "freezing";
@@ -24,7 +24,7 @@ export interface Work extends Record<string, unknown> {
 export type Incoming = { status: "stored" | "duplicate"; localRef: string };
 type InputWork = (Work | { prompt: null; submissionHandle: Handle }) & { incoming: Incoming };
 export type InputDelivery =
-  | { disposition: "delivered" | "waiting_for_idle" | "stored"; incoming: Incoming }
+  | { disposition: "delivered" | "stored"; incoming: Incoming }
   | { disposition: "in_place"; incoming: Incoming; work: Work };
 type PendingInput = {
   incoming: Incoming;
@@ -143,15 +143,6 @@ export class Handoff {
     const state = (await this.send({ action: "inspect" })).control as Control;
     if (!this.control || state?.phase !== "active" || !isDeepStrictEqual(state, this.control) ||
         !isDeepStrictEqual(state.instance, instance(handle))) throw new Error("Stale host instance");
-  }
-
-  async requestScope() {
-    const { request } = await this.send({ action: "request_scope", instanceId: this.control?.instance?.instanceId });
-    if (this.hasQueuedInput) throw new Error("Pending input. Recheck the request before reserving.");
-    if (!request || typeof request !== "object" || !("source" in request) || !("requestId" in request) ||
-        typeof request.source !== "string" || !request.source || typeof request.requestId !== "string" || !request.requestId)
-      return null;
-    return { source: request.source, requestId: request.requestId };
   }
 
   queueInput(): void { this.queued++; }

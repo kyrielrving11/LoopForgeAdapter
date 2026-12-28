@@ -53,10 +53,8 @@ Check startup and compaction separately.
 - On compact, verify that the hook receives the current held work and that the
   handle and execution owner match before and after the read. Check a second
   compact after a Dream or trusted withdrawal. Refuse changed snapshots.
-- With the CLI, inspect the visible tools for `loopforge_restart_held`. The
-  private control channel, lifecycle tools and `loopforge_defer_restart` must
-  remain outside the model's tool list. A trusted embedding can additionally
-  offer deferred restart when it can attest requests and answer delivery.
+- Check that lifecycle actions and the private control channel stay outside the model's tools.
+  New trusted requests arrive in place. Only a committed fresh successor or actual recovery switches contexts.
 
 `npm pack` runs `prepack` to build from a clean `dist`. The package allowlist
 includes `dist/src/`, README, public documentation and LICENSE; source and

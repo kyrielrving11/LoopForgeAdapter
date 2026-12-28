@@ -157,7 +157,7 @@ fresh prompt refused with a transcript ID, retry without `--claude-session-id`.
 | Situation | Action |
 | --- | --- |
 | Claude compressed the conversation | Read back the same held work. Keep the current attempt and session. |
-| A new conversation is useful immediately | The model may use `loopforge_restart_held` with the current handle. No submission is needed. |
+| A new conversation is useful | Commit progress with `continue` and `next_context="fresh_invocation"`. |
 | A coherent result is ready, with more work ahead | Submit `continue` and choose `next_context` for the successor. |
 | A person can supply missing information | Use `loopforge_operator_assist` for a temporary wait. A `blocked` decision ends the loop. |
 | A submission reply was lost | Check the session receipt, history and external state before repeating actions. |
@@ -189,7 +189,7 @@ first launch was interrupted after storage, resume the existing loop.
 A scheduler may return true from `pauseBeforeSuccessor(round)` to stop the
 worker after a committed fresh successor. Verify `pausedAtSuccessor` before
 assigning another worker. This does not constrain the model's decisions.
-Ordinary same-conversation turns, held restarts and rollback operate independently.
+Ordinary same-conversation turns and rollback operate independently.
 
 Only the issuer controls scope, focus and inactivity. A new round cannot
 retire a restriction. Use UTF-16 offsets into the unmodified original.
@@ -240,10 +240,7 @@ An applied MCP Dream defaults to a short receipt and new handle.
 Use `delivery="full"` for an explicit refresh. Inspect the actual result because the core
 can fall back to full delivery. If Claude compacts the conversation, the
 adapter reads the latest `view="current"` between matching handle reads.
-It repeats this on every compact event. To change conversation without
-submitting, use `loopforge_restart_held` with the live submission handle.
-Deferred restarts require a trusted embedding that observes request and
-reply delivery. They are unavailable in the standalone CLI.
+It repeats this on every compact event.
 If it cannot confirm the same held transaction, it stops that recovery
 instead of injecting the old prompt. Compression alone keeps the current
 invocation and round.
@@ -270,7 +267,7 @@ with one warning. Treat gaps as missing observations.
 | `compaction` | Native PostCompact with auto, manual or unknown trigger. Auto can include idle compaction. |
 | `compact` | SessionStart recovery observed, prepared or blocked. Pair by session hash and sequence. Prepared only means the hook response was built. |
 | `tool_call` and `tool_result` | Pair by call number. Origin agent identifies the agent entry point. Origin compact identifies recovery reads. Only enumerated selectors, flags, timings and response text byte counts are recorded. |
-| `handoff_result` and `next_result` | Confirmed controlled handoff and actual opening digest versus next routing. A single transition may produce both. Same-round restarts can produce a handoff without next. |
+| `handoff_result` and `next_result` | Confirmed controlled handoff and actual opening digest versus next routing. A single transition may produce both. |
 | `turn_waiting`, `turn_ended`, `pause_result` | Outstanding work, actionable turn end and pause outcome. An unconfirmed work identity prevents a clean-drain inference. |
 
 Count recovery attempts separately from native compactions. Missing trigger

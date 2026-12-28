@@ -79,8 +79,7 @@ return through the MCP tool result to the same Claude session. Only
 that boundary from the submitted `next_context` and loop state. A full Dream,
 an operator answer or a `next` redelivery can retain the held prompt's L2
 label. These refresh the prompt in the current session. Rejection count
-never forces a new session. Use `loopforge_restart_held` with the current
-submission handle for a new conversation within the same attempt.
+never forces a new session. Choose a fresh successor with `continue` and `next_context="fresh_invocation"`.
 Each native compact event triggers a fresh read of current work.
 
 Startup and replacement also wait for Claude's `UserPromptSubmit` hook to

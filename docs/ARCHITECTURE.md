@@ -152,8 +152,7 @@ receipts, owner and snapshot checks always use live reads.
 
 The supervisor starts a private stdio peer and negotiates `host_control_v1`.
 The control credential, generation and execution identity travel outside
-model tool arguments. A verified host supplies `loopforge_restart_held` for
-same-round replacement. The supervisor freezes execution and checks the
+model tool arguments. A committed fresh successor or a verified recovery can replace a conversation. The supervisor freezes execution and checks the
 current transaction. The core persists the operation and prepares the L2
 prompt. The native hook checks the actual input before the supervisor
 activates that operation. Activation records the new native session and
@@ -162,8 +161,7 @@ the operation and retries only the matching acknowledgement. Uncertain
 ownership, a live previous process or a missing receipt blocks execution.
 
 Trusted embeddings can opt into `trustedRequests` when they can attest
-both request identity and answer delivery. Feed `receiveRequest` and
-`confirmAnswer` a strict common event sequence. Retain each original until
+request identity and ordering. Call `receiveRequest` with a strictly increasing sequence. Retain each original until
 the core confirms it by local reference. Handle each disposition explicitly.
 
 | Result | Embedding responsibility |
@@ -171,7 +169,6 @@ the core confirms it by local reference. Handle each disposition explicitly.
 | `in_place` | Deliver `work.prompt` to the active host. Use top-level `incoming` for the receipt of this call. A final duplicate can carry the earlier edit's pending prompt. |
 | `stored` | The core has the input. A standalone duplicate needs no delivery. Otherwise wait for the rest of the batch or reconcile a failed host shutdown. |
 | `awaiting_answer` | A replacement or withdrawal is in supervisor memory during operator assistance. Its status is `not_received`. Check the core after the matching answer and reconcile any missing edit from the embedding after a failure. |
-| `waiting_for_idle` | Call `resumeDeferred()` when native actions drain. |
 | `delivered` | The replacement acknowledged the prompt. |
 
 Wait for each request result, including when another arrival rejects.
@@ -181,16 +178,6 @@ storage reply retires the old host and closes intake. Inspect the durable
 state and reconcile the last source key before resuming. During operator
 assistance, retry new work after the answer. Exact withdrawals and
 replacements can still wait in the supervisor.
-
-The model can reserve or cancel via `loopforge_defer_restart`. At reservation
-the supervisor requests the live scope from the core over private host
-control. The core uses the same visible inputs and recovery directives as
-a request-scoped memory opening. An unresolved or fully withdrawn request
-cannot anchor a new reservation. A confirmed
-clean successor also consumes an already due switch. Earlier replacements
-leave a future reservation intact. A rollback ends the old request scope.
-The preference lives only in this supervisor session. The standalone CLI
-has no answer-receipt source and hides that tool.
 
 Input announced before tool dispatch blocks mutations until the queue
 drains. During a frozen switch it invalidates the candidate, including

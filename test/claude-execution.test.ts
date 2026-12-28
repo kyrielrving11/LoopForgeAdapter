@@ -236,18 +236,17 @@ test("a completed child is not resurrected by a late launch result, or forgotten
   assert.equal(boundary.turnState, "pending");
 });
 
-test("agent and trusted request switches cannot cross a running tool", () => {
+test("a submission cannot cross a running tool", () => {
   const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
   boundary.preTool(event("PreToolUse", "work", "Write"));
-  assert.throws(() => boundary.freezeIdle(), /in flight/);
-  const name = "mcp__loopforge-adapter__loopforge_restart_held";
+  assert.equal(boundary.canReplace(), false);
+  const name = "mcp__loopforge-adapter__loopforge_next";
   const token = admission(boundary.preTool(event("PreToolUse", "switch", name)));
-  assert.throws(() => boundary.begin("loopforge_restart_held", token), /must finish/);
+  assert.throws(() => boundary.begin("loopforge_next", token), /must finish/);
   boundary.observe(event("PostToolUse", "work", "Write"));
-  const release = boundary.begin("loopforge_restart_held", token);
+  const release = boundary.begin("loopforge_next", token);
   assert.ok(boundary.preTool(event("PreToolUse", "late", "Bash")).hookSpecificOutput);
   release();
   boundary.observe(event("PostToolUse", "switch", name));
-  boundary.freezeIdle();
-  assert.ok(boundary.preTool(event("PreToolUse", "later", "Bash")).hookSpecificOutput);
+  assert.ok(boundary.canReplace());
 });

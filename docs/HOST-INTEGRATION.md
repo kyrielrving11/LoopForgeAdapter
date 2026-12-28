@@ -93,7 +93,7 @@ successful stop or a terminal task result can release that job. Claude's
 [TaskCompleted hook](https://code.claude.com/docs/en/hooks#taskcompleted)
 applies to the task list and cannot release shell jobs.
 
-Before a submission, held restart or native Stop, the hook can reconcile
+Before a submission or native Stop, the hook can reconcile
 pending launches against typed task notifications in the current main
 session's local transcript. The job ID and launch ID must both match.
 Ordinary text, quoted output, child sessions, failed polls and elapsed time

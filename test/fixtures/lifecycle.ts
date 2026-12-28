@@ -127,8 +127,6 @@ export class ControlledHost extends ScriptedHost {
   compact: (() => Promise<string>) | undefined;
   beforeDelivery: ((input: InvocationInput) => void) | undefined;
   override async probe() { return { ...capabilities, controlledHandoff: true }; }
-  busy = false;
-  freezeIdle(): void { if (this.busy) throw new Error("In flight"); }
   override async startInvocation(input: InvocationInput) {
     const next = await super.startInvocation(input);
     this.beforeDelivery?.(input);
