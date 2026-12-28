@@ -1,7 +1,7 @@
+import { nativeWorkspace } from "../fixtures/native-workspace.js";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { startAnthropicProbe } from "../../experiments/anthropic-probe.js";
@@ -16,9 +16,9 @@ const enabled = process.env.CLAUDE_RUNTIME_E2E === "1" && cli && existsSync(cli)
 
 // Real CLI, PTY, bridge, MCP and Vault. Only the provider is scripted. Require
 // the handles to reach the model via tool results, never via supervisor state.
-for (const reuseProcess of [false, true]) test(`Claude receives a fresh successor after Dream and stale redelivery (${reuseProcess ? "clear" : "restart"})`,
+for (const reuseProcess of [false, true]) test(`Claude receives a fresh successor after Dream and a stale refusal (${reuseProcess ? "clear" : "restart"})`,
   { skip: !enabled, timeout: rounds * 45000 }, async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "held-native-"));
+    const { root, cleanup } = nativeWorkspace("held-native-");
     const workspace = path.join(root, "workspace");
     const config = path.join(root, "config");
     mkdirSync(workspace); mkdirSync(config);
@@ -71,6 +71,11 @@ for (const reuseProcess of [false, true]) test(`Claude receives a fresh successo
           assert.ok(messages.includes(original!.transactionId!));
           assert.ok(messages.includes(revision));
           assert.notEqual(current().transactionId, original!.transactionId);
+          if (phase === 3) {
+            assert.match(messages, /submission_handle_mismatch/);
+            assert.equal(messages.split(revision).length, 3, "one Dream input and one full refresh");
+            assert.equal(messages.split("## New conversation").length, 2, "one opening per invocation");
+          }
           return submit(phase === 2 ? original : current());
         } catch (error) { failure = error; throw error; }
       },
@@ -111,6 +116,6 @@ for (const reuseProcess of [false, true]) test(`Claude receives a fresh successo
       clearTimeout(timer);
       await supervisor.stop("adapter_error");
       await loopforge.close(); await relay.close();
-      rmSync(root, { recursive: true, force: true });
+      await cleanup();
     }
   });

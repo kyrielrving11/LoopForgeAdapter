@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { held, transition } from "./fixtures/transition.js";
 import { LoopForgeMcpBridge, type LoopForgeMcpClient } from "../src/mcp/bridge.js";
 
 class FakeClient implements LoopForgeMcpClient {
@@ -24,63 +25,54 @@ test("bridge filters only supervisor-owned tools from live schemas", async () =>
   assert.deepEqual(tools.map((tool) => tool.name), ["loopforge_next", "loopforge_status"]);
 });
 
-test("bridge returns same-round prompts to the current invocation", async () => {
-  const bridge = new LoopForgeMcpBridge(new FakeClient({
-    content: [
-      { type: "text", text: "retry prompt" },
-      { type: "text", text: JSON.stringify({ contextMode: "same_round_retry", contextReason: "same_check_rejection" }) },
-    ],
-  }));
-  const decision = await bridge.callAgentTool("loopforge_next", {});
-  assert.equal(decision.kind, "same_round_retry");
-});
-
-test("bridge explicitly routes same-invocation prompts back to the current session", async () => {
-  const result = {
-    content: [
-      { type: "text", text: "next round L1 prompt" },
-      { type: "text", text: JSON.stringify({
-        contextMode: "same_invocation", contextReason: "agent_continuation", level: "l1",
-      }) },
-    ],
-  };
-  const bridge = new LoopForgeMcpBridge(new FakeClient(result));
-  const decision = await bridge.callAgentTool("loopforge_next", { evaluation: { next_context: "same_invocation" } });
-  assert.equal(decision.kind, "same_invocation");
-  if (decision.kind === "same_invocation") {
-    assert.equal(decision.classification.prompt, "next round L1 prompt");
-    assert.equal(decision.result, result);
+test("the bridge verifies retry, same-invocation and fresh transitions against the submitted work", async () => {
+  const args = { submissionHandle: held, evaluation: {} };
+  const call = (metadata: object, input: object = args) =>
+    new LoopForgeMcpBridge(new FakeClient({ content: [
+      { type: "text", text: "work" }, { type: "text", text: JSON.stringify(metadata) },
+    ] })).callAgentTool("loopforge_next", { ...input });
+  for (const mode of ["same_round_retry", "same_invocation", "fresh_invocation"] as const) {
+    const metadata = transition(mode);
+    const decision = await call(metadata);
+    assert.equal(decision.kind, mode);
+    if ("classification" in decision) assert.equal(decision.classification?.prompt, "work");
+    assert.equal((await call(metadata, {})).kind, "invalid");
+    for (const change of [{ round_id: "other" }, { record: "rollback_directive" }, { disposition: "stopped" }]) {
+      const submission_receipt = { ...metadata.submission_receipt, ...change };
+      assert.equal((await call({ ...metadata, submission_receipt })).kind, "invalid");
+    }
+    const submissionHandle = { ...metadata.submissionHandle, roundId: mode === "same_round_retry" ? "other" : held.roundId };
+    assert.equal((await call({ ...metadata, submissionHandle })).kind, "invalid");
   }
+  const redo = { ...transition("fresh_invocation"), contextReason: "recovery_redo", submission_receipt: undefined,
+    recovery: { target_checkpoint_id: "ck-1", redo_round: 2, restore: { status: "verified" } } };
+  const recover = { submissionHandle: held, recovery: { target_checkpoint_id: "ck-1" } };
+  assert.equal((await call(redo, recover)).kind, "fresh_invocation");
+  assert.equal((await call(redo)).kind, "invalid");
+  for (const change of [{ target_checkpoint_id: "ck-2" }, { redo_round: 1 }, { restore: { status: "pending" } }])
+    assert.equal((await call({ ...redo, recovery: { ...redo.recovery, ...change } }, recover)).kind, "invalid");
 });
 
-test("bridge withholds fresh prompts as supervisor decisions", async () => {
-  const bridge = new LoopForgeMcpBridge(new FakeClient({
-    content: [
-      { type: "text", text: "fresh prompt" },
-      { type: "text", text: JSON.stringify({ contextMode: "fresh_invocation", contextReason: "round_boundary" }) },
-    ],
-  }));
-  const decision = await bridge.callAgentTool("loopforge_next", {});
-  assert.equal(decision.kind, "fresh_invocation");
-  if (decision.kind === "fresh_invocation") assert.equal(decision.classification.prompt, "fresh prompt");
-});
-
-test("bridge routes a fresh prompt returned by operator assistance", async () => {
-  const bridge = new LoopForgeMcpBridge({
-    async listTools() { return []; },
-    async callTool() {
-      return {
-        content: [
-          { type: "text", text: "answered held prompt" },
-          { type: "text", text: JSON.stringify({
-            contextMode: "fresh_invocation", contextReason: "invocation_recovery", level: "l2",
-          }) },
-        ],
-      };
-    },
-  });
-  const decision = await bridge.callAgentTool("loopforge_operator_assist", { operation: "respond" });
-  assert.equal(decision.kind, "fresh_invocation");
+test("only a matching held update can refresh an invocation, even when the attempt began cold", async () => {
+  const handle = { sessionId: "s", roundId: "r", transactionId: "before" };
+  const current = { ...handle, transactionId: "after" };
+  const call = (name: string, args: object, metadata: object) =>
+    new LoopForgeMcpBridge(new FakeClient({ content: [
+      { type: "text", text: "held" },
+      { type: "text", text: JSON.stringify({ ok: true, contextMode: "fresh_invocation",
+        contextReason: "agent_requested", level: "l2", submissionHandle: current,
+        ...(name === "loopforge_dream" ? { dream: { applied: true, delivery: "full" } } : {}), ...metadata }) },
+    ] })).callAgentTool(name, { submissionHandle: handle, ...args });
+  for (const [name, args] of [["loopforge_operator_assist", { operation: "respond" }],
+    ["loopforge_dream", {}], ["loopforge_next", { currentUserInstruction: "edit" }]] as const) {
+    assert.equal((await call(name, args, {})).kind, "forward");
+    for (const change of [{ submissionHandle: undefined }, { submissionHandle: { ...current, sessionId: "other" } },
+      { submissionHandle: { ...current, roundId: "other" } }, { submission_receipt: { disposition: "accepted" } },
+      { contextReason: "enforcement_retry" }])
+      assert.equal((await call(name, args, change)).kind, "invalid");
+  }
+  assert.equal((await call("loopforge_next", { evaluation: {} }, {})).kind, "invalid");
+  assert.equal((await call("loopforge_dream", {}, { dream: { applied: true, delivery: "effect" } })).kind, "invalid");
 });
 
 test("bridge rejects Agent calls to supervisor-owned lifecycle tools", async () => {
@@ -88,7 +80,7 @@ test("bridge rejects Agent calls to supervisor-owned lifecycle tools", async () 
   await assert.rejects(() => bridge.callAgentTool("loopforge_start", {}), /Supervisor-owned/);
 });
 
-test("bridge never infers a held refresh across sessions, rounds or missing handles", async () => {
+test("a prompt without a transition receipt cannot launch a different invocation", async () => {
   const submissionHandle = { sessionId: "s", roundId: "r", transactionId: "t" };
   for (const current of [undefined, {}, { ...submissionHandle, extra: "unknown" }, { ...submissionHandle, transactionId: "" },
     { ...submissionHandle, sessionId: "other" }, { ...submissionHandle, roundId: "next" }]) {
@@ -98,6 +90,33 @@ test("bridge never infers a held refresh across sessions, rounds or missing hand
         contextReason: "agent_requested", submissionHandle: current }) },
     ] }));
     const decision = await bridge.callAgentTool("loopforge_next", { submissionHandle });
-    assert.equal(decision.kind, "fresh_invocation");
+    assert.equal(decision.kind, "invalid");
   }
+});
+
+test("a receipt-only Dream cannot change the host's active round", async () => {
+  const submissionHandle = { sessionId: "s", roundId: "r", transactionId: "t" };
+  for (const h of [{ ...submissionHandle, roundId: "other" }, { ...submissionHandle, sessionId: "other" }]) {
+    const result = { content: [{ type: "text", text: JSON.stringify({ ok: true, submissionHandle: h,
+      dream: { applied: true, delivery: "effect" } }) }] };
+    const bridge = new LoopForgeMcpBridge(new FakeClient(result));
+    assert.equal((await bridge.callAgentTool("loopforge_dream", { submissionHandle })).kind, "invalid");
+  }
+});
+
+test("a no-op keeps the handle and a write rotates it", async () => {
+  const submissionHandle = { sessionId: "s", roundId: "r", transactionId: "t" };
+  const rotated = { ...submissionHandle, transactionId: "new" };
+  const call = (dream: object, handle: typeof submissionHandle) => {
+    const text = JSON.stringify({ ok: true, submissionHandle: handle, dream });
+    const bridge = new LoopForgeMcpBridge(new FakeClient({ content: [{ type: "text", text }] }));
+    return bridge.callAgentTool("loopforge_dream", { submissionHandle });
+  };
+  const noop = { applied: false, reason: "no_effect" };
+  const applied = { applied: true, delivery: "effect" };
+  assert.equal((await call(noop, submissionHandle)).kind, "forward");
+  assert.equal((await call(noop, rotated)).kind, "invalid");
+  assert.equal((await call({ ...noop, delivery: "full" }, submissionHandle)).kind, "invalid");
+  assert.equal((await call(applied, submissionHandle)).kind, "invalid");
+  assert.equal((await call(applied, rotated)).kind, "dream_effect");
 });

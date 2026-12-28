@@ -10,8 +10,28 @@ export interface McpToolResult {
   [key: string]: unknown;
 }
 
-export type LoopForgeContextMode = "same_invocation" | "same_round_retry" | "fresh_invocation";
-export type LoopForgePromptLevel = "l0" | "l1" | "l2";
+// One transport contract for MCP parsing, private handoff and host context.
+// Context describes how the work began. The tool operation determines whether
+// the response can cross a conversation boundary.
+const boundaries = {
+  fresh_invocation: { level: "l2", reasons: ["first_round", "agent_requested", "recovery_redo", "invocation_recovery"] },
+  same_invocation: { level: "l1", reasons: ["agent_continuation"] },
+  same_round_retry: { level: "l0", reasons: ["enforcement_retry"] },
+} as const;
+
+export type LoopForgeContextMode = keyof typeof boundaries;
+export type LoopForgePromptLevel = typeof boundaries[LoopForgeContextMode]["level"];
+export const contextReasons = Object.values(boundaries).flatMap(b => [...b.reasons]);
+
+export function isContextMode(mode: unknown): mode is LoopForgeContextMode {
+  return typeof mode === "string" && Object.hasOwn(boundaries, mode);
+}
+
+export function validBoundary({ contextMode, contextReason, level }: Record<string, unknown>): boolean {
+  if (!isContextMode(contextMode) || typeof contextReason !== "string") return false;
+  const boundary = boundaries[contextMode];
+  return (level === undefined || level === boundary.level) && boundary.reasons.some(r => r === contextReason);
+}
 
 export interface LoopForgePromptMetadata {
   contextMode: LoopForgeContextMode;
@@ -27,7 +47,7 @@ export type LoopForgeResultClassification =
   | { kind: "error"; code?: string; result: McpToolResult }
   | { kind: "invalid"; reason: string; result: McpToolResult };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -36,14 +56,7 @@ function parseMetadata(value: string): LoopForgePromptMetadata | null {
   try { parsed = JSON.parse(value); } catch { return null; }
   if (!isRecord(parsed) || (parsed.ok !== undefined && parsed.ok !== true) ||
       parsed.submissionError !== undefined || parsed.error !== undefined) return null;
-  if (parsed.contextMode !== "same_invocation" && parsed.contextMode !== "same_round_retry" &&
-    parsed.contextMode !== "fresh_invocation") return null;
-  if (typeof parsed.contextReason !== "string" || parsed.contextReason.length === 0) return null;
-  if (parsed.level !== undefined) {
-    const expectedLevel = parsed.contextMode === "same_invocation" ? "l1"
-      : parsed.contextMode === "same_round_retry" ? "l0" : "l2";
-    if (parsed.level !== expectedLevel) return null;
-  }
+  if (!validBoundary(parsed)) return null;
   return parsed as LoopForgePromptMetadata;
 }
 
@@ -62,6 +75,8 @@ export function classifyLoopForgeNextResult(result: McpToolResult): LoopForgeRes
   // An explicit submission failure takes precedence over an outer ok flag.
   const block = Array.isArray(content) && content.length === 1 ? content[0] : undefined;
   const body = block?.type === "text" && typeof block.text === "string" ? objectText(block.text) : undefined;
+  if (result.isError === true && Array.isArray(content) && content.length > 1)
+    return { kind: "invalid", reason: "A tool error cannot deliver a prompt", result };
   if (result.isError === true || body?.ok === false || isRecord(body?.submissionError)) {
     const error = body?.error ?? body?.submissionError;
     return isRecord(error) && typeof error.code === "string"

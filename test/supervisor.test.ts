@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { held as initialHandle, transition } from "./fixtures/transition.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
@@ -65,7 +66,11 @@ class FakeLoopForge implements LoopForgeMcpClient {
   constructor(results: Record<string, unknown>[], private readonly instructions?: string) { this.nextResults = [...results]; }
   getInstructions(): string | undefined { return this.instructions; }
   async listTools() { return [{ name: "loopforge_status", inputSchema: {
-    properties: { view: { enum: ["handle", "current"] } },
+    properties: {
+        view: { enum: ["handle", "current", "inputs", "memory"] },
+        select: { enum: ["task", "focus", "draft", "handoff", "restore", "directory", "active"] },
+        section: { enum: ["revisit", "matches", "changes"] },
+      },
   } }]; }
   async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown> & { content: Array<{ type: string; text: string }> }> {
     this.calls.push(name);
@@ -76,15 +81,17 @@ class FakeLoopForge implements LoopForgeMcpClient {
   }
 }
 
+const submission = { submissionHandle: initialHandle, evaluation: { decision: "continue",
+  next_context: "fresh_invocation", memory_patch: {} } };
 const prompt = (text: string, mode: "same_invocation" | "same_round_retry" | "fresh_invocation") => ({
   content: [
     { type: "text", text },
     { type: "text", text: JSON.stringify({
-      contextMode: mode,
-      contextReason: "round_boundary",
-      sessionId: `session-${text}`,
-      loopId: `loop-${text}`,
-      submissionHandle: `handle-${text}`,
+      loopId: "loop-first",
+      ...(text === "first" || text === "private" ? {
+        sessionId: initialHandle.sessionId, submissionHandle: initialHandle,
+        contextMode: mode, contextReason: "first_round", level: "l2",
+      } : transition(mode)),
     }) },
   ],
 });
@@ -126,7 +133,7 @@ test("Supervisor starts from LoopForge and delivers exact prompt metadata", asyn
     assert.ok(invocation);
     assert.equal(invocation.invocationId, "invocation-1");
     assert.equal(host.starts[0]?.prompt, "first");
-    assert.equal(host.starts[0]?.metadata.submissionHandle, "handle-first");
+    assert.deepEqual(host.starts[0]?.metadata.submissionHandle, initialHandle);
     assert.deepEqual(loopforge.calls, ["loopforge_start"]);
   } finally {
     await supervisor.stop();
@@ -152,7 +159,7 @@ test("Supervisor refreshes the held prompt after a same-invocation result", asyn
   try {
     const invocation = await supervisor.start({ task: "do work" });
     assert.ok(invocation);
-    await supervisor.handleAgentToolCall("loopforge_next", { evaluation: { next_context: "same_invocation" } });
+    await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: initialHandle, evaluation: { next_context: "same_invocation" } });
     assert.equal(host.compactReaders.length, 2);
     assert.equal(typeof host.compactReaders.at(-1)?.read, "function");
     assert.notEqual(host.compactReaders[0]?.read, host.compactReaders[1]?.read);
@@ -167,7 +174,7 @@ test("Supervisor stops old invocation before fresh replacement and withholds res
   const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
   try {
     await supervisor.start({ task: "do work" });
-    const first = await supervisor.handleAgentToolCall("loopforge_next", {});
+    const first = await supervisor.handleAgentToolCall("loopforge_next", submission);
     assert.equal(first.kind, "handoff");
     if (first.kind === "handoff") {
       assert.equal(first.previousInvocationId, "invocation-1");
@@ -187,7 +194,7 @@ test("Supervisor keeps same-round retry in the same invocation", async () => tem
   const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
   try {
     await supervisor.start({ task: "do work" });
-    const result = await supervisor.handleAgentToolCall("loopforge_next", {});
+    const result = await supervisor.handleAgentToolCall("loopforge_next", submission);
     assert.equal(result.kind, "deliver");
     if (result.kind === "deliver") assert.equal(result.invocationId, "invocation-1");
     assert.equal(host.starts.length, 1);
@@ -247,18 +254,13 @@ test("Supervisor keeps same-invocation continuation in the same Claude session a
   const audit: Array<Record<string, unknown>> = [];
   const loopforge = new FakeLoopForge([
     prompt("first", "fresh_invocation"),
-    { content: [
-      { type: "text", text: "continuation" },
-      { type: "text", text: JSON.stringify({
-        contextMode: "same_invocation", contextReason: "agent_continuation", level: "l1",
-      }) },
-    ] },
+    prompt("continuation", "same_invocation"),
   ]);
   const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace, onAudit: (event) => audit.push(event) });
   try {
     await supervisor.start({ task: "do work" });
     const result = await supervisor.handleAgentToolCall("loopforge_next", {
-      evaluation: { next_context: "same_invocation" },
+      submissionHandle: initialHandle, evaluation: { next_context: "same_invocation" },
     });
     assert.equal(result.kind, "deliver");
     if (result.kind === "deliver") assert.equal(result.invocationId, "invocation-1");
@@ -388,7 +390,7 @@ test("Supervisor fences queued old calls and waits for an atomic warm handoff", 
   try {
     const old = await supervisor.start({ task: "do work" });
     assert.ok(old);
-    const handoff = supervisor.handleAgentToolCall("loopforge_next", {});
+    const handoff = supervisor.handleAgentToolCall("loopforge_next", submission);
     // Captures the old invocation id before the first call enters its queue.
     const stale = supervisor.handleAgentToolCall("loopforge_status", {});
     const staleCheck = assert.rejects(stale, /inactive or stale/);
@@ -479,7 +481,7 @@ test("Supervisor drives the real Claude-facing bridge through a fresh handoff", 
     await nextLine(childLines);
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
     await nextLine(childLines);
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "loopforge_next", arguments: {} } })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "loopforge_next", arguments: submission } })}\n`);
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.equal(host.stops[0]?.reason, "fresh_invocation");
     assert.equal(host.starts[1]?.prompt, "replacement");
@@ -525,9 +527,9 @@ test("Supervisor forwards no LoopForge call while execution is busy and rejects 
     assert.equal(host.stops.length, 0);
     assert.equal(host.starts.length, 1);
     execution.observe(event("PostToolUse", "work", "mcp__external__slow"));
-    const result = await supervisor.handleAgentToolCall("loopforge_next", { evaluation: "untouched" }, admitted);
+    const result = await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: initialHandle, evaluation: "untouched" }, admitted);
     assert.equal(result.kind, "deliver");
-    assert.deepEqual(loopforge.arguments.at(-1), { evaluation: "untouched" });
+    assert.deepEqual(loopforge.arguments.at(-1), { submissionHandle: initialHandle, evaluation: "untouched" });
     await assert.rejects(supervisor.handleAgentToolCall("loopforge_next", {}, admitted), /no current/);
     await assert.rejects(supervisor.handleAgentToolCall("loopforge_next", {}), /no current/);
     assert.deepEqual(loopforge.calls, ["loopforge_start", "loopforge_next"]);
@@ -556,8 +558,9 @@ for (const mode of ["held", "changed", "paused", "mismatch", "retired"] as const
           status: "running", ...version, work: { forOrientationOnly: true, deliveryRef: pointer.workDeliveryRef,
             selected: 0, updated: 0, continuingParts: 0, revalidationParts: 0, hardConstraints: 0,
             withdrawals: 0, unresolved: 0, retired: 0, scoped: false, relay: false, answers: 0, handoff: false,
-            retryPending: false, restored: false, heldDreams: 1, memoryEntries: 1, pendingChanges: 0,
-            read: { restore: { loopId, view: "current", select: "restore" } } } }] })] },
+            retryPending: false, restored: false, heldDreams: 1, memoryEntries: 1, pendingChanges: 0, markedForReview: 0, objectMatches: 0,
+            read: { restore: { loopId, view: "current", select: "restore" },
+      select: ["task", "focus", "handoff", "draft"], views: ["inputs", "memory", "history"] } } }] })] },
       { content: [json({ ...pointer, status: "running", submissionHandle: mode === "mismatch" ? original : current })] },
     ]);
     const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
@@ -591,10 +594,9 @@ test("Supervisor refreshes held L2 prompts without consuming a second fresh boun
       submissionHandle: { ...submissionHandle, transactionId: text }, ...extra,
     }) },
   ] });
-  const updates = [held("dream"), held("dream"), held("instruction"), held("answer")];
-  const loopforge = new FakeLoopForge([held("t"), ...updates, held("successor", {
-    contextReason: "agent_requested", submission_receipt: { disposition: "accepted" },
-  })]);
+  const updates = [held("dream", { dream: { applied: true, delivery: "full" } }), held("instruction"), held("answer")];
+  const latest = { ...submissionHandle, transactionId: "answer" };
+  const loopforge = new FakeLoopForge([held("t"), ...updates, held("successor", transition("fresh_invocation", latest))]);
   const audit: Array<Record<string, unknown>> = [];
   const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace, onAudit: event => audit.push(event) });
   try {
@@ -602,7 +604,6 @@ test("Supervisor refreshes held L2 prompts without consuming a second fresh boun
     assert.ok(first);
     const calls = [
       ["loopforge_dream", { submissionHandle }],
-      ["loopforge_next", { submissionHandle }],
       ["loopforge_next", { submissionHandle: { ...submissionHandle, transactionId: "dream" }, currentUserInstruction: "updated" }],
       ["loopforge_operator_assist", { submissionHandle: { ...submissionHandle, transactionId: "instruction" },
         operation: "respond", requestId: "q", response: "Continue" }],
@@ -618,13 +619,13 @@ test("Supervisor refreshes held L2 prompts without consuming a second fresh boun
     assert.equal(host.starts.length, 1);
     assert.equal(host.stops.length, 0);
     const refresh = audit.filter(event => event.type === "next_result");
-    assert.equal(refresh.length, 2);
+    assert.equal(refresh.length, 1);
     for (const event of refresh) {
       assert.equal(event.contextMode, "fresh_invocation");
       assert.equal(event.sessionChanged, false);
       assert.equal(event.route, "deliver");
     }
-    const route = await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle });
+    const route = await supervisor.handleAgentToolCall("loopforge_next", { ...submission, submissionHandle: latest });
     assert.equal(route.kind, "handoff");
     assert.equal(host.starts.length, 2);
   } finally { await supervisor.stop(); }
@@ -637,7 +638,7 @@ test("an indeterminate next result tells the caller to reconcile without retirin
     const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
     try {
       await supervisor.start({ task: "verify" });
-      const result = await supervisor.handleAgentToolCall("loopforge_next", {});
+      const result = await supervisor.handleAgentToolCall("loopforge_next", submission);
       assert.equal(result.kind, "deliver");
       assert.equal(result.result.isError, true);
       assert.match(result.result.content![0]!.text!, /loopforge_status/);

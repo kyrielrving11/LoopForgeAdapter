@@ -437,8 +437,7 @@ export class ClaudeRuntime {
       expected.resolve(invocation);
       // Only the transport path, never a live handle, ID, or round guidance.
       const deliveryNote = expected.source === "resume" ? "" :
-        "Initial delivery contains prompt text only, not a submission handle. " +
-        'The live loopforge_status tool (view="handle", loopId from the prompt) supplies it; never guess it. ';
+        "Initial delivery contains prompt text only. ";
       return { hookSpecificOutput: {
         hookEventName: "SessionStart",
         additionalContext: `${deliveryNote}LoopForge host context (transport boundary only; current prompt and live MCP schema are authoritative): ${renderClaudeHostContext(expected.metadata, expected.source === "resume")}`,

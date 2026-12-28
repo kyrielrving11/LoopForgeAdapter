@@ -1,3 +1,5 @@
+import { isContextMode, validBoundary } from "../mcp/loopforge-result.js";
+
 /**
  * Projects LoopForge transport metadata into the small host context Claude
  * may see at SessionStart. The supervisor keeps the original object for
@@ -10,10 +12,6 @@ export interface ClaudeHostContext {
   workspace: "continues_across_invocations";
 }
 
-function isContextMode(value: unknown): value is "same_invocation" | "same_round_retry" | "fresh_invocation" {
-  return value === "same_invocation" || value === "same_round_retry" || value === "fresh_invocation";
-}
-
 /**
  * Return the fixed host context allowed into Claude's model-visible context.
  * Internal identities, boundary labels, handles, guidance and unknown
@@ -22,8 +20,8 @@ function isContextMode(value: unknown): value is "same_invocation" | "same_round
  */
 export function projectClaudeHostContext(metadata: Record<string, unknown>, priorConversationAvailable = false): ClaudeHostContext {
   if (!isContextMode(metadata.contextMode)) throw new Error("LoopForge metadata has no legal context mode");
-  if (typeof metadata.contextReason !== "string" || metadata.contextReason.length === 0) {
-    throw new Error("LoopForge metadata has an invalid context reason");
+  if (!validBoundary(metadata)) {
+    throw new Error("LoopForge metadata has an invalid context reason or level");
   }
   return {
     authority: "current_prompt_and_live_mcp_schema",

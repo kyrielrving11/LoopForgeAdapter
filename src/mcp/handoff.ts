@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { InvocationHandle } from "../host/contracts.js";
 import type { TrustedRequest } from "../request-boundary.js";
-import type { McpToolResult } from "./loopforge-result.js";
+import { validBoundary, type McpToolResult } from "./loopforge-result.js";
 import { isHandle, singleObject, type BridgeCallResult, type Handle, type LoopForgeMcpClient } from "./bridge.js";
 
 type Cause = "start" | "resume" | "lost" | "successor" | "redo";
@@ -96,11 +96,15 @@ export class Handoff {
     const prior = this.control;
     const pending = prior?.phase === "prepared" || prior?.phase === "freezing" ? prior : undefined;
     const operationId = pending?.operationId ?? randomUUID();
-    const response = await this.send({ action: "prepare", operationId, cause: pending?.cause ?? cause });
+    const requested = pending?.cause ?? cause;
+    const response = await this.send({ action: "prepare", operationId, cause: requested });
     const control = response.control as Control;
     const work = response.work as Work;
-    if (control.phase !== "prepared" || control.operationId !== operationId ||
-        typeof work?.prompt !== "string" || !work.prompt || control.promptHash !==
+    if (control.phase !== "prepared" || control.operationId !== operationId || control.cause !== requested ||
+        typeof work?.prompt !== "string" || !work.prompt || !validBoundary(work) ||
+        work.sessionId !== this.held.sessionId || !isHandle(work.submissionHandle) ||
+        work.submissionHandle.sessionId !== this.held.sessionId || work.submissionHandle.roundId !== this.held.roundId ||
+        control.promptHash !==
         createHash("sha256").update(work.prompt).digest("hex") ||
         (control.cause !== "resume" && (work.level !== "l2" || work.contextMode !== "fresh_invocation")))
       throw new Error("Unverified replacement prompt");
@@ -199,7 +203,8 @@ export class Handoff {
     const work = reply as InputWork;
     if (typeof work?.incoming?.localRef !== "string" || !work.incoming.localRef ||
         !isHandle(work.submissionHandle) || work.submissionHandle.sessionId !== this.held.sessionId ||
-        !(work.incoming.status === "stored" ? typeof work.prompt === "string" && work.prompt &&
+        work.submissionHandle.roundId !== this.held.roundId ||
+        !(work.incoming.status === "stored" ? validBoundary(work) && typeof work.prompt === "string" && work.prompt &&
           work.inputDelivery === "prepared" && !isDeepStrictEqual(work.submissionHandle, this.held) :
           work.incoming.status === "duplicate" && work.prompt === null &&
             isDeepStrictEqual(work.submissionHandle, this.held)))

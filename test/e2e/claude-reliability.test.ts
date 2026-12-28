@@ -1,8 +1,8 @@
+import { nativeWorkspace } from "../fixtures/native-workspace.js";
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -11,7 +11,7 @@ import { startAnthropicProbe } from "../../experiments/anthropic-probe.js";
 const cases = [200, 400, 401, "timeout", "SIGTERM"] as const;
 for (const status of cases.filter(value => value !== "SIGTERM" || process.platform === "linux")) test(`real Claude ${status} returns a nonzero CLI result and pauses exactly once without submitting`,
   { skip: process.env.CLAUDE_RUNTIME_E2E !== "1", timeout: 60000 }, async () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), "loopforge-unfinished-test-"));
+  const { root, cleanup } = nativeWorkspace("loopforge-unfinished-test-");
   const workspace = path.join(root, "workspace"); const config = path.join(root, "config");
   mkdirSync(workspace); mkdirSync(config);
   const log = path.join(root, "calls.jsonl");
@@ -75,6 +75,6 @@ for (const status of cases.filter(value => value !== "SIGTERM" || process.platfo
       await exited;
     }
     await relay.close(); upstream.closeAllConnections(); await new Promise<void>((resolve) => upstream.close(() => resolve()));
-    rmSync(root, { recursive: true, force: true });
+    await cleanup();
   }
 });

@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason, TurnStop } from "./host/contracts.js";
 import { contextReason, label, ToolObserver, type ToolAudit } from "./tool-audit.js";
-import { LoopForgeMcpBridge, isHandle, singleObject, type BridgeCallResult, type LoopForgeMcpClient, type McpToolDefinition } from "./mcp/bridge.js";
+import { LoopForgeMcpBridge, isHandle, singleObject, verifiedSuccessor, type BridgeCallResult, type LoopForgeMcpClient, type McpToolDefinition } from "./mcp/bridge.js";
 import { BridgeControlServer, type BridgeControlRequest, type BridgeControlResponse, type BridgeToolDecision } from "./mcp/control.js";
 import { classifyLoopForgePromptResult, type McpToolResult } from "./mcp/loopforge-result.js";
 
@@ -563,6 +563,7 @@ export class LoopForgeSupervisor {
       case "error":
         return { kind: "deliver", invocationId: current.invocationId, result: decision.result };
       case "invalid":
+        if (decision.unconfirmedHandoff && this.handoff) return this.rejectSuccessor(current);
         // The call may have committed. Do not retry it or expose an
         // unverified prompt as work for this invocation.
         return { kind: "deliver", invocationId: current.invocationId, result: {
@@ -622,20 +623,18 @@ export class LoopForgeSupervisor {
     }
   }
 
+  private async rejectSuccessor(current: InvocationHandle): Promise<never> {
+    this.requests = undefined;
+    await this.retire(current, "adapter_error");
+    throw new Error("Unconfirmed successor");
+  }
+
   private async scheduleSuccessor(owner: Handoff, current: InvocationHandle,
       metadata: Record<string, unknown>, result: McpToolResult): Promise<AgentToolResult> {
-    const previous = owner.held;
-    const { round, submissionHandle: next } = metadata;
-    const receipt = metadata.submission_receipt as Record<string, unknown> | undefined;
+    const { round } = metadata;
     if (typeof round !== "number" || !Number.isSafeInteger(round) || round < 2 ||
-        !isHandle(next) || next.sessionId !== previous.sessionId || next.roundId === previous.roundId ||
-        receipt?.transaction_id !== previous.transactionId || receipt.round_id !== previous.roundId ||
-        receipt.decision !== "continue" || receipt.entered_history !== true || receipt.record !== "committed") {
-      this.requests = undefined;
-      await this.retire(current, "adapter_error");
-      throw new Error("Unconfirmed successor");
-    }
-    owner.track(next);
+        !verifiedSuccessor(owner.held, metadata)) return this.rejectSuccessor(current);
+    owner.track(metadata.submissionHandle);
     let pause: boolean;
     try {
       pause = this.pauseBeforeSuccessor!(round);

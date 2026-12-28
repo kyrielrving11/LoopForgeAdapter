@@ -1,16 +1,25 @@
 import { createHash } from "node:crypto";
+import type { Handle } from "../../src/mcp/bridge.js";
+import { transition } from "./transition.js";
 import assert from "node:assert/strict";
 
 /** Native transport-only tests supply synthetic work. Cross-process lifecycle
  * tests exercise persistence and the real core's ownership checks separately. */
 export function controlPeer(sessionId = "lf-session", loopId = "lf-loop") {
-  let work: Record<string, unknown>;
+  let work: Record<string, unknown> & { submissionHandle: Handle };
   let control: Record<string, unknown> | undefined;
   return {
     async enableHosting() {},
-    prompt(text: string, transactionId: string, mode = "fresh_invocation") {
-      const metadata = { contextMode: mode, level: mode === "fresh_invocation" ? "l2" : "l0",
-        contextReason: "round_boundary", sessionId, loopId, submissionHandle: { sessionId, roundId: "held", transactionId } };
+    submission() {
+      const evaluation = work.submissionHandle.roundId === "r2"
+        ? { decision: "complete", memory_patch: {} }
+        : { decision: "continue", next_context: "fresh_invocation", memory_patch: {} };
+      return { submissionHandle: work.submissionHandle, evaluation };
+    },
+    prompt(text: string, transactionId: string, mode: "fresh_invocation" | "same_round_retry" = "fresh_invocation") {
+      const receipt = work ? transition(mode, work.submissionHandle) : undefined;
+      const metadata = { ok: true, contextMode: mode, level: "l2", contextReason: "first_round", round: 1,
+        ...receipt, sessionId, loopId, submissionHandle: { sessionId, roundId: receipt?.submissionHandle.roundId ?? "r1", transactionId } };
       work = { ...metadata, prompt: text };
       return { content: [{ type: "text", text }, { type: "text", text: JSON.stringify(metadata) }] };
     },

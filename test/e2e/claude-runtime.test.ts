@@ -1,9 +1,9 @@
+import { nativeWorkspace } from "../fixtures/native-workspace.js";
 import { controlPeer } from "../fixtures/control-peer.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { ClaudeCodeDriver, type PtyFactory } from "../../src/hosts/claude.js";
@@ -14,7 +14,7 @@ const enabled = process.env.CLAUDE_RUNTIME_E2E === "1";
 const require = createRequire(import.meta.url);
 
 for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "clear" : "restart"} preserves fixed source references in the first request without carrying old tool results`, { skip: !enabled, timeout: 60000 }, async () => {
-  const directory = mkdtempSync(path.join(os.tmpdir(), "loopforge-fixed-capability-"));
+  const { root: directory, cleanup } = nativeWorkspace("loopforge-fixed-capability-");
   const workspace = path.join(directory, "workspace");
   const config = path.join(directory, "config");
   mkdirSync(workspace); mkdirSync(config);
@@ -59,7 +59,7 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
     const send = (event: Record<string, unknown>) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     send({ type: "message_start", message: { id: `fixed_${requests.length}`, type: "message", role: "assistant", model: input.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 0 } } });
     send({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `fixed_tool_${requests.length}`, name: tool, input: {} } });
-    send({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(needsOldRead ? { file_path: oldOutput } : {}) } });
+    send({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(needsOldRead ? { file_path: oldOutput } : peer.submission()) } });
     send({ type: "content_block_stop", index: 0 });
     send({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1 } });
     send({ type: "message_stop" }); response.end();
@@ -129,13 +129,13 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
     if (timer) clearTimeout(timer);
     await supervisor.stop("adapter_error");
     server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(directory, { recursive: true, force: true });
+    await cleanup();
   }
 });
 
 for (const mode of ["reuse", "restart", "paste-without-final-lf"]) test(`real Claude ${mode} with isolated adapter hooks and native tools`, { skip: !enabled, timeout: 60000 }, async () => {
   const reuseProcess = mode !== "restart";
-  const directory = mkdtempSync(path.join(os.tmpdir(), "loopforge-claude-acceptance-"));
+  const { root: directory, cleanup } = nativeWorkspace("loopforge-claude-acceptance-");
   const workspace = path.join(directory, "workspace");
   const config = path.join(directory, "config");
   mkdirSync(workspace);
@@ -245,12 +245,12 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     const send = (event: Record<string, unknown>) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     send({ type: "message_start", message: { id: `msg_${requests.length}`, type: "message", role: "assistant", model: input.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 0 } } });
     send({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id, name: toolName, input: {} } });
-    send({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(toolInput) } });
+    send({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(toolName.endsWith("loopforge_next") ? peer.submission() : toolInput) } });
     send({ type: "content_block_stop", index: 0 });
     if (!needsSkill && !needsChild && !hasExternal) {
       const nextTool = toolNames.find((name) => name.endsWith("loopforge_next"))!;
       send({ type: "content_block_start", index: 1, content_block: { type: "tool_use", id: `parallel_${id}`, name: nextTool, input: {} } });
-      send({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{}" } });
+      send({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify(peer.submission()) } });
       send({ type: "content_block_stop", index: 1 });
     }
     send({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1 } });
@@ -268,11 +268,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     async listTools() { return [{ name: "loopforge_next", description: "Submit work", inputSchema: { type: "object", properties: {} } }]; },
     async callTool(name, args) {
       if (name === "loopforge_start") return prompt(firstPrompt, "OLD_HANDLE_751");
-      assert.deepEqual(args, {}, "transport admission must not enter LoopForge arguments");
+      assert.deepEqual(args, peer.submission(), "transport admission must not enter LoopForge arguments");
       const executions = existsSync(mcpLog) ? readFileSync(mcpLog, "utf8").split(/\r?\n/) : [];
       assert.equal(executions.filter((line) => line.startsWith("call:")).length, executions.filter((line) => line.startsWith("done:")).length, "no LoopForge call may run while an external tool is still active");
       submissions++;
-      if (submissions === 1) return prompt(retryMarker, "OLD_HANDLE_751", "same_round_retry");
+      if (submissions === 1) return prompt(retryMarker, "RETRY_HANDLE_751", "same_round_retry");
       if (submissions === 2) return prompt(nextPrompt, "NEW_HANDLE_928");
       return { content: [{ type: "text", text: '{"ok":true,"stopReason":"completed"}' }] };
     },
@@ -326,6 +326,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       assert.ok(!request.context.includes(firstMarker));
       assert.ok(!request.context.includes(retryMarker));
       assert.ok(!request.context.includes("OLD_HANDLE_751"));
+      assert.ok(!request.context.includes("RETRY_HANDLE_751"));
       assert.ok(!request.context.includes("EXTERNAL_CALL_1"));
       assert.ok(!request.context.includes("FOREGROUND_CHILD_DONE_624"));
       assert.ok(!request.context.includes("FOREGROUND_CHILD_PROBE_624"));
@@ -342,12 +343,12 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     await supervisor.stop("adapter_error");
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(directory, { recursive: true, force: true });
+    await cleanup();
   }
 });
 
 test("real Claude blocks a corrupted initial prompt before any model request", { skip: !enabled, timeout: 30000 }, async () => {
-  const directory = mkdtempSync(path.join(os.tmpdir(), "loopforge-corrupt-prompt-"));
+  const { root: directory, cleanup } = nativeWorkspace("loopforge-corrupt-prompt-");
   const workspace = path.join(directory, "workspace");
   const config = path.join(directory, "config");
   mkdirSync(workspace); mkdirSync(config);
@@ -372,7 +373,7 @@ test("real Claude blocks a corrupted initial prompt before any model request", {
   let handle: Awaited<ReturnType<typeof driver.startInvocation>> | undefined;
   try {
     await assert.rejects(async () => {
-      handle = await driver.startInvocation({ prompt: "Exact LoopForge input 中文 🧪", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace,
+      handle = await driver.startInvocation({ prompt: "Exact LoopForge input 中文 🧪", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace,
         env: { CLAUDE_CONFIG_DIR: config, ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}`, ANTHROPIC_AUTH_TOKEN: "local-probe", ANTHROPIC_API_KEY: "",
           ANTHROPIC_MODEL: "deepseek-flash[1m]", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
       });
@@ -382,6 +383,6 @@ test("real Claude blocks a corrupted initial prompt before any model request", {
     if (handle) await driver.stopInvocation(handle, "terminal");
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(directory, { recursive: true, force: true });
+    await cleanup();
   }
 });

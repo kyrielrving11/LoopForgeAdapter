@@ -231,18 +231,25 @@ not trim memory or constraints to fit the command line.
 that invocation and the MCP server running; it does not clear the transcript
 or call `invocationLost`. `fresh_invocation` (L2) withholds the old result and
 starts a clean Claude session. In `reuse` mode, `/clear` creates that session
-inside the same PTY. A full Dream, an operator answer or a `next` redelivery
-can retain the original L2 label. When the session and round match and
-there is no submission receipt, the adapter refreshes the current prompt
-in place. Use the latest returned `submissionHandle` for the next submission.
+inside the same PTY. A full Dream, an operator answer or an instruction-only
+`next` can retain the original L2 label. The adapter verifies the operation
+and the held round, then refreshes the current prompt in place. An identical
+answer to an already answered request only acknowledges the request.
+After `submission_handle_mismatch`, inspect `view="current"` and `view="handle"`
+before deciding whether the intended action still applies.
 
 An applied MCP Dream defaults to a short receipt and new handle.
+A `no_effect` result keeps the same handle without a prompt or delivery mode.
 Use `delivery="full"` for an explicit refresh. Inspect the actual result because the core
 can fall back to full delivery. If Claude compacts the conversation, the
 adapter reads the latest `view="current"` index between matching handle reads.
 Each event gets an updated position, notices and read routes. Use
 `select="task"` to review acceptance and constraints, `select="focus"` to locate
 updates and `select="restore"` only when you need the full snapshot.
+Use `select="handoff"` for the direct predecessor's report when available.
+You can pin a read to the current index with its `snapshotRef`. If the index
+expires, read it again. The memory notices point to `section="matches"`
+and `section="revisit"` for matched objects and review marks.
 Check withdrawn or unresolved inputs before acting. A mismatch stops recovery.
 Compression keeps the current invocation, round and attempt.
 

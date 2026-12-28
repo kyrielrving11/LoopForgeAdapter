@@ -14,7 +14,7 @@ function result(metadata: Record<string, unknown>) {
 test("classifies prompt metadata without scanning prompt prose", () => {
   const classified = classifyLoopForgeNextResult(result({
     contextMode: "same_round_retry",
-    contextReason: "same_check_rejection",
+    contextReason: "enforcement_retry",
     submissionHandle: "h-1",
   }));
   assert.equal(classified.kind, "prompt");
@@ -27,7 +27,7 @@ test("classifies prompt metadata without scanning prompt prose", () => {
 test("preserves fresh invocation as a structured boundary", () => {
   const classified = classifyLoopForgeNextResult(result({
     contextMode: "fresh_invocation",
-    contextReason: "round_boundary",
+    contextReason: "agent_requested",
     submissionHandle: "h-2",
   }));
   assert.equal(classified.kind, "prompt");
@@ -67,6 +67,8 @@ test("rejects prompt results without legal metadata", () => {
 });
 
 test("keeps errors and terminal results distinct", () => {
+  assert.equal(classifyLoopForgeNextResult({ isError: true,
+    content: [{ type: "text", text: "held" }, { type: "text", text: "{}" }] }).kind, "invalid");
   assert.equal(classifyLoopForgeNextResult({ isError: true, content: [{ type: "text", text: "error" }] }).kind, "error");
   assert.equal(classifyLoopForgeNextResult({ content: [{ type: "text", text: JSON.stringify({ ok: true, stopReason: "completed" }) }] }).kind, "terminal");
 });
@@ -102,4 +104,19 @@ test("only an explicit stop or inactive session can end a host invocation", () =
   }
   for (const sessionStatus of ["paused", "stopped", "stalled"])
     assert.equal(classifyLoopForgeNextResult({ content: [block({ ok: true, sessionStatus })] }).kind, "terminal");
+});
+
+test("the mode, reason and level must describe one legal LoopForge boundary", () => {
+  const cases = [
+    ["fresh_invocation", "l2", ["first_round", "agent_requested", "recovery_redo", "invocation_recovery"]],
+    ["same_invocation", "l1", ["agent_continuation"]],
+    ["same_round_retry", "l0", ["enforcement_retry"]],
+  ] as const;
+  for (const [contextMode, level, allowed] of cases) {
+    for (const contextReason of [...cases.flatMap(c => [...c[2]]), "unknown", "round_boundary"]) {
+      const valid = allowed.some(reason => reason === contextReason);
+      assert.equal(classifyLoopForgeNextResult(result({ contextMode, contextReason, level })).kind,
+        valid ? "prompt" : "invalid");
+    }
+  }
 });

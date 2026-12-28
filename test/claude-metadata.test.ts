@@ -5,7 +5,7 @@ import { projectClaudeHostContext, renderClaudeHostContext } from "../src/hosts/
 test("Claude host context is a deterministic allowlist projection", () => {
   const metadata = {
     contextMode: "fresh_invocation",
-    contextReason: "next_round",
+    contextReason: "agent_requested",
     sessionId: "session-private",
     loopId: "loop-private",
     submissionHandle: { transactionId: "transaction-private" },
@@ -26,12 +26,12 @@ test("Claude host context is a deterministic allowlist projection", () => {
 });
 
 test("Claude host context rejects malformed transport metadata", () => {
-  assert.throws(() => projectClaudeHostContext({ contextReason: "next_round" }), /context mode/);
+  assert.throws(() => projectClaudeHostContext({ contextReason: "agent_requested" }), /context mode/);
   assert.throws(() => projectClaudeHostContext({ contextMode: "fresh_invocation", contextReason: "" }), /invalid/);
 });
 
 test("Claude host context is stable across changing round metadata", () => {
   const first = renderClaudeHostContext({ contextMode: "fresh_invocation", contextReason: "first_round" });
-  const next = renderClaudeHostContext({ contextMode: "fresh_invocation", contextReason: "next_round", sessionId: "new" });
+  const next = renderClaudeHostContext({ contextMode: "fresh_invocation", contextReason: "agent_requested", sessionId: "new" });
   assert.equal(first, next);
 });

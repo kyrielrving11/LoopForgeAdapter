@@ -1,7 +1,7 @@
+import { nativeWorkspace } from "../fixtures/native-workspace.js";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { startAnthropicProbe } from "../../experiments/anthropic-probe.js";
@@ -16,7 +16,7 @@ const enabled = process.env.CLAUDE_RUNTIME_E2E === "1" && cli && existsSync(cli)
 // and scripted. Inspect the last tool result, never the previous transcript.
 test("native Claude receives a full background, then a verified continuation and the exact original on demand",
   { skip: !enabled, timeout: 60000 }, async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "lf-continuation-"));
+    const { root, cleanup } = nativeWorkspace("lf-continuation-");
     const workspace = path.join(root, "workspace"), config = path.join(root, "config");
     mkdirSync(workspace);
     mkdirSync(config);
@@ -91,6 +91,6 @@ test("native Claude receives a full background, then a verified continuation and
       await supervisor.stop("adapter_error");
       await loopforge.close();
       await relay.close();
-      rmSync(root, { recursive: true, force: true });
+      await cleanup();
     }
   });

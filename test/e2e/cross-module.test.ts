@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -156,9 +157,11 @@ test("only a matching committed receipt can authorize a scheduler or a successor
     assert.equal(host.stops.length, 2);
     assert.deepEqual((await inspect(project, loopId)).rounds, [1, 2]);
   } finally {
-    await supervisor.stop("adapter_error");
-    await core.close();
-    rmSync(path.dirname(project), { recursive: true, force: true });
+    try { await supervisor.stop("adapter_error"); }
+    finally {
+      await core.close();
+      rmSync(path.dirname(project), { recursive: true, force: true });
+    }
   }
 });
 
@@ -180,9 +183,11 @@ test("a scheduler failure parks a confirmed successor without reporting successf
     assert.equal(state.session.entry.loop_lineage.status, "paused");
     assert.equal(state.session.entry.loop_lineage.current_round, 2);
   } finally {
-    await supervisor.stop("adapter_error");
-    await core.close();
-    rmSync(path.dirname(project), { recursive: true, force: true });
+    try { await supervisor.stop("adapter_error"); }
+    finally {
+      await core.close();
+      rmSync(path.dirname(project), { recursive: true, force: true });
+    }
   }
 });
 
@@ -203,7 +208,15 @@ test("a short Dream refreshes the host without exposing a marked note until requ
     assert.doesNotMatch(JSON.stringify(result.result), /First refund/);
     const after = await live(core, loopId);
     assert.notDeepEqual(after, before);
-    await host.compact!();
+    const noop = await act("dream", { memory_patch: {} });
+    const none = JSON.parse(noop.result.content![0]!.text!);
+    assert.equal(none.ok, true);
+    assert.equal(none.dream.reason, "no_effect");
+    assert.equal(none.dream.delivery, undefined);
+    assert.deepEqual(none.submissionHandle, after);
+    const notice = await host.compact!();
+    assert.match(notice, /section=revisit/);
+    assert.doesNotMatch(notice, /Cutoff|First refund|monthly totals/);
     for (const query of [{ view: "memory", section: "revisit" }, { view: "current", select: "draft" }]) {
       const status = await supervisor.handleAgentToolCall("loopforge_status", { loopId, ...query });
       const items = JSON.parse(status.result.content![0]!.text!).items;
@@ -716,5 +729,33 @@ test("a trailing duplicate cannot swallow a queued edit or be mistaken for a new
     assert.ok(!last.work.prompt.includes(permission));
     const again = await supervisor.receiveRequest(order, 4);
     assert.equal(again.disposition, "stored");
+  } finally { await close(); }
+});
+
+test("a verified checkpoint restore launches a redo without an evaluation receipt", options, async () => {
+  const { project, supervisor, host, loopId, act, close } = setup();
+  const file = path.join(project, "draft.txt");
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: project, windowsHide: true });
+    git("init", "-q");
+    writeFileSync(file, "original");
+    git("add", "draft.txt");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+      "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Initial draft");
+    await supervisor.start({ loopId, task: "Review the draft." });
+    writeFileSync(file, "saved");
+    const checkpoint = await act("checkpoint");
+    const saved = JSON.parse(checkpoint.result.content![0]!.text!);
+    assert.equal(saved.ok, true, JSON.stringify(saved.error));
+    writeFileSync(file, "discard");
+    const redo = await act("next", { recovery: {
+      target_checkpoint_id: saved.checkpointId, reason: "Revisit the saved draft", memory_patch: {},
+    } });
+    assert.equal(readFileSync(file, "utf8"), "saved", redo.result.content![0]!.text!);
+    assert.equal(redo.kind, "handoff", redo.result.content![0]!.text!);
+    assert.equal(host.starts.length, 2);
+    assert.equal(host.starts[1]!.metadata.contextReason, "recovery_redo");
+    const notice = await host.compact!();
+    assert.match(notice, /prior-branch/);
   } finally { await close(); }
 });

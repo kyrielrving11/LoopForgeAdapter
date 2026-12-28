@@ -74,14 +74,16 @@ assert that `loopforge-adapter` is published on npm.
 
 Choose reuse with `--claude-runtime reuse`. A failed clear falls back to a
 confirmed host restart. `same_invocation` (L1) and `same_round_retry` (L0)
-return through the MCP tool result to the same Claude session. Only
-`fresh_invocation` (L2) creates a clean model session; LoopForge determines
-that boundary from the submitted `next_context` and loop state. A full Dream,
-an operator answer or a `next` redelivery can retain the held prompt's L2
-label. These refresh the prompt in the current session. Rejection count
+return through the MCP tool result to the same Claude session. An L2
+label can also appear on a `Held update`. A full Dream, an operator answer
+or an instruction-only update refreshes the active session in place.
+An accepted successor requires the matching commit receipt. A checkpoint
+redo requires a verified restore of the requested target. Rejection count
 never forces a new session. Choose a fresh successor with `continue` and `next_context="fresh_invocation"`.
 Each native compact event reads a fresh work index. The adapter returns the
-round, attempt, relevant notices and lookup routes. Use `view="current"` with
+round, attempt, relevant notices and lookup routes. Counts point to
+`view="memory"` with `section="revisit"` or `section="matches"` when applicable.
+Use `view="current"` with
 `select="task"` for acceptance or `select="restore"` for the full working snapshot.
 
 Startup and replacement also wait for Claude's `UserPromptSubmit` hook to

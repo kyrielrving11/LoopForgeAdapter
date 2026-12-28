@@ -96,7 +96,7 @@ test(`${platform} ${source} waits for the bridge, pastes once and requires an ex
     ptyFactory: (...args) => { notifySpawn(args); return pty; }, stopProcessTree: async () => pty.kill() });
   const sessionId = "native-1";
   const started = driver.startInvocation({
-    workspace, prompt, metadata: { contextMode: source === "startup" ? "fresh_invocation" : "same_invocation", contextReason: "test" },
+    workspace, prompt, metadata: { contextMode: source === "startup" ? "fresh_invocation" : "same_invocation", contextReason: source === "startup" ? "first_round" : "agent_continuation" },
     ...(source === "resume" ? { resumeSessionId: sessionId } : {}),
     env: { CLAUDE_CONFIG_DIR: workspace },
     bridge: { serverName: "loopforge-adapter", command: process.execPath, args: [], env: {} },
@@ -175,7 +175,7 @@ for (const fault of ["wrong hash", "missing receipt", "exit", "delimiter"] as co
       exit: /exited before prompt delivery/, delimiter: /paste delimiter/,
     };
     await assert.rejects(driver.startInvocation({ workspace, prompt, env: { CLAUDE_CONFIG_DIR: workspace },
-      metadata: { contextMode: "fresh_invocation", contextReason: "test" } }), expected[fault]);
+      metadata: { contextMode: "fresh_invocation", contextReason: "first_round" } }), expected[fault]);
     assert.equal(starts, 1);
     assert.equal(pty.writes.filter((input) => input.startsWith("\x1b[200~")).length, fault === "delimiter" ? 0 : 1);
     assert.equal(pty.writes.includes("\r"), fault === "missing receipt");
@@ -202,14 +202,14 @@ test("native turn end is observable without declaring completion, clearing tools
       return pty;
     }, stopProcessTree: async () => pty.kill(),
   });
-  const invocation = await driver.startInvocation({ prompt: "current", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace });
+  const invocation = await driver.startInvocation({ prompt: "current", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace });
   try {
     await event("PreToolUse", "native", { tool_use_id: "still-running", tool_name: "Read" });
     await event("Stop", "stale");
     await event("Stop", "native", { agent_id: "child" });
     await event("Stop");
     // Stop must not erase an in-flight tool merely because the model ended.
-    await assert.rejects(driver.replaceInvocation(invocation, { prompt: "next", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace }), /not drained/);
+    await assert.rejects(driver.replaceInvocation(invocation, { prompt: "next", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace }), /not drained/);
     await event("PostToolUse", "native", { tool_use_id: "still-running", tool_name: "Read" });
     await event("PreToolUse", "native", { tool_use_id: "async", tool_name: "Bash" });
     await event("PostToolUse", "native", { tool_use_id: "async", tool_name: "Bash", background: true, backgroundTaskId: "job" });
@@ -217,7 +217,7 @@ test("native turn end is observable without declaring completion, clearing tools
     await event("TaskCompleted", "native", { backgroundTaskId: "job" });
     await event("BackgroundTaskTerminal", "stale", { backgroundTaskId: "job", launchToolUseId: "async" });
     await event("BackgroundTaskTerminal", "native", { backgroundTaskId: "job", launchToolUseId: "other" });
-    await assert.rejects(driver.replaceInvocation(invocation, { prompt: "next", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace }), /not drained/);
+    await assert.rejects(driver.replaceInvocation(invocation, { prompt: "next", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace }), /not drained/);
     await event("BackgroundTaskTerminal", "native", { backgroundTaskId: "job", launchToolUseId: "async" });
     await event("BackgroundTaskTerminal", "native", { backgroundTaskId: "job", launchToolUseId: "async" });
     await event("SubagentStart", "native", { agent_id: "child" });
@@ -282,11 +282,14 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
     }) as PtyFactory,
     stopProcessTree: async () => pty.kill(),
   });
+  let active: Awaited<ReturnType<typeof driver.startInvocation>> | undefined;
   try {
-    const first = await driver.startInvocation({ prompt: "first exact prompt", metadata: { contextMode: "fresh_invocation", contextReason: "test", submissionHandle: "old-handle" }, workspace });
+    const first = await driver.startInvocation({ prompt: "first exact prompt", metadata: { contextMode: "fresh_invocation", contextReason: "first_round", submissionHandle: "old-handle" }, workspace });
+    active = first;
     driver.setCompactReader(first, async () => "first position");
     firstCompact = await event("SessionStart", "session-old", { source: "compact" });
-    const second = await driver.replaceInvocation(first, { prompt: "second exact prompt\nwith newline", metadata: { contextMode: "fresh_invocation", contextReason: "next_round", submissionHandle: "new-handle" }, workspace });
+    const second = await driver.replaceInvocation(first, { prompt: "second exact prompt\nwith newline", metadata: { contextMode: "fresh_invocation", contextReason: "agent_requested", submissionHandle: "new-handle" }, workspace });
+    active = second;
     const notBound = await event("SessionStart", "session-new", { source: "compact" });
     assert.equal(notBound.continue, false);
     driver.setCompactReader(second, async () => "second position");
@@ -299,7 +302,8 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
     const context = ((nextMetadata?.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "";
     assert.match(context, /"authority":"current_prompt_and_live_mcp_schema"/);
     assert.match(context, /"workspace":"continues_across_invocations"/);
-    assert.match(context, /loopforge_status tool \(view="handle"/);
+    assert.match(context, /Initial delivery contains prompt text only/);
+    assert.doesNotMatch(context, /loopforge_status/);
     assert.ok(!context.includes("contextReason"));
     assert.ok(!context.includes("submissionHandle"));
     assert.ok(!context.includes("new-handle"));
@@ -315,13 +319,16 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
     assert.deepEqual(await event("PreToolUse", "session-new", { tool_name: "Read", tool_use_id: "read-1" }), {});
     assert.match(JSON.stringify(await event("PreToolUse", "session-old")), /deny/);
     await assert.rejects(() => driver.stopInvocation(first, "terminal"), /inactive/);
-    await assert.rejects(() => driver.replaceInvocation(first, { prompt: "stale", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace }), /cannot be replaced/);
+    await assert.rejects(() => driver.replaceInvocation(first, { prompt: "stale", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace }), /cannot be replaced/);
     const events = [];
     for await (const item of first) events.push(item);
     assert.deepEqual(events.at(-2), { type: "stopping", reason: "fresh_invocation" });
     await driver.stopInvocation(second, "terminal");
     assert.throws(() => readFileSync(settings, "utf8"));
-  } finally { rmSync(workspace, { recursive: true, force: true }); }
+  } finally {
+    if (active) await driver.stopInvocation(active, "adapter_error").catch(() => undefined);
+    rmSync(workspace, { recursive: true, force: true });
+  }
 });
 
 test("controlled delivery fences receipts across compaction even when diagnostics are disabled", async () => {
@@ -344,7 +351,7 @@ test("controlled delivery fences receipts across compaction even when diagnostic
   });
   let invocation: Awaited<ReturnType<typeof driver.startInvocation>> | undefined;
   try {
-    invocation = await driver.startInvocation({ workspace, prompt, metadata: { contextMode: "fresh_invocation", contextReason: "test" },
+    invocation = await driver.startInvocation({ workspace, prompt, metadata: { contextMode: "fresh_invocation", contextReason: "first_round" },
       onDelivered: async () => { await event("PostCompact"); } });
     assert.equal(invocation.takeRetainedPrompt!(), undefined);
     driver.setCompactReader(invocation, async () => "live index");
@@ -484,11 +491,11 @@ for (const change of ["unchanged", "edited", "deleted"] as const) test(`fixed ba
   });
   let current: Awaited<ReturnType<typeof driver.startInvocation>> | undefined;
   try {
-    const first = await driver.startInvocation({ prompt: "round-private-first", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace });
+    const first = await driver.startInvocation({ prompt: "round-private-first", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace });
     current = first;
     if (change === "edited") writeFileSync(source, "UPDATED_CAPABILITY\n");
     if (change === "deleted") rmSync(source);
-    const replace = () => driver.replaceInvocation(first, { prompt: "round-private-second", metadata: { contextMode: "fresh_invocation", contextReason: "next_round" }, workspace });
+    const replace = () => driver.replaceInvocation(first, { prompt: "round-private-second", metadata: { contextMode: "fresh_invocation", contextReason: "agent_requested" }, workspace });
     if (change === "deleted") {
       await assert.rejects(replace(), /ENOENT/);
       current = undefined;
@@ -538,8 +545,8 @@ for (const mode of ["short", "long"] as const) test(`missing clear acknowledgeme
     stopProcessTree: async () => { order.push("kill-old"); processes.at(-1)!.kill(); },
   });
   try {
-    const first = await driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace });
-    const replacement = await driver.replaceInvocation(first, { prompt, metadata: { contextMode: "fresh_invocation", contextReason: "next_round" }, workspace });
+    const first = await driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace });
+    const replacement = await driver.replaceInvocation(first, { prompt, metadata: { contextMode: "fresh_invocation", contextReason: "agent_requested" }, workspace });
     assert.deepEqual(order, ["start-0", "kill-old", "start-1"]);
     assert.ok(!processes[0]!.writes.some((data) => data.includes(prompt)));
     assert.deepEqual(processes[1]!.writes, mode === "long" ? [`\x1b[200~${prompt}\x1b[201~`, "\r"] : []);
@@ -584,8 +591,8 @@ for (const failure of ["missing", "mismatch", "extra newline"]) test(`a ${failur
     stopProcessTree: async () => { order.push("kill-old"); processes.at(-1)!.kill(); },
   });
   try {
-    const first = await driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace });
-    const next = await driver.replaceInvocation(first, { prompt: "replacement", metadata: { contextMode: "fresh_invocation", contextReason: "next_round" }, workspace });
+    const first = await driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace });
+    const next = await driver.replaceInvocation(first, { prompt: "replacement", metadata: { contextMode: "fresh_invocation", contextReason: "agent_requested" }, workspace });
     assert.deepEqual(order, ["start-0", "kill-old", "start-1"]);
     assert.equal(staleReceipt?.decision, "block");
     assert.match(JSON.stringify(blockedTool), /deny/);

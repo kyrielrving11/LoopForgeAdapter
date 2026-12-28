@@ -1,6 +1,7 @@
 import {
   classifyLoopForgeNextResult,
   isSupervisorOwnedTool,
+  isRecord,
   type LoopForgeResultClassification,
   type McpToolResult,
 } from "./loopforge-result.js";
@@ -28,7 +29,7 @@ export type BridgeCallResult =
   | { kind: "fresh_invocation"; classification: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
   | { kind: "terminal"; result: McpToolResult }
   | { kind: "error"; result: McpToolResult }
-  | { kind: "invalid"; reason: string; result: McpToolResult };
+  | { kind: "invalid"; reason: string; unconfirmedHandoff?: boolean; result: McpToolResult };
 
 export function isHandle(value: unknown): value is Handle {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3) return false;
@@ -38,12 +39,50 @@ export function isHandle(value: unknown): value is Handle {
   });
 }
 
+/** An in-place tool may rebind an attempt, never another session or round. */
+function heldVersion(previous: unknown, current: unknown): current is Handle {
+  return isHandle(previous) && isHandle(current) &&
+    previous.sessionId === current.sessionId && previous.roundId === current.roundId;
+}
+
+/** Bind the accepted record to the exact submitted attempt. A valid L2
+ * header alone cannot authorize retiring the current conversation. */
+export function verifiedSuccessor(previous: Handle, metadata: Record<string, unknown>):
+    metadata is Record<string, unknown> & { submissionHandle: Handle } {
+  const { submissionHandle: next, submission_receipt: receipt, contextReason } = metadata;
+  return (contextReason === "agent_requested" || contextReason === "agent_continuation") &&
+    isHandle(next) && next.sessionId === previous.sessionId && next.roundId !== previous.roundId &&
+    isRecord(receipt) && receipt.disposition === "accepted" && receipt.transaction_id === previous.transactionId &&
+    receipt.round_id === previous.roundId && receipt.decision === "continue" &&
+    receipt.entered_history === true && receipt.record === "committed";
+}
+
+/** Check the evidence appropriate to the operation. Explicit recovery
+ * restores a checkpoint without submitting the abandoned evaluation. */
+function verifiedTransition(previous: Handle, args: Record<string, unknown>, metadata: Record<string, unknown>): boolean {
+  const { submissionHandle: next, submission_receipt: receipt, contextReason, recovery } = metadata;
+  if (!isHandle(next) || next.sessionId !== previous.sessionId || next.transactionId === previous.transactionId)
+    return false;
+  if (args.recovery !== undefined) {
+    return args.evaluation === undefined && isRecord(args.recovery) && contextReason === "recovery_redo" &&
+      isRecord(recovery) && typeof recovery.target_checkpoint_id === "string" &&
+      recovery.target_checkpoint_id === args.recovery.target_checkpoint_id &&
+      recovery.redo_round === metadata.round && typeof metadata.round === "number" &&
+      isRecord(recovery.restore) && recovery.restore.status === "verified";
+  }
+  if (args.evaluation === undefined || recovery !== undefined) return false;
+  if (contextReason === "enforcement_retry")
+    return next.roundId === previous.roundId && isRecord(receipt) && receipt.round_id === previous.roundId &&
+      receipt.disposition === "rejected" && receipt.record === "none" && receipt.entered_history === false;
+  return verifiedSuccessor(previous, metadata);
+}
+
 export function singleObject(result: McpToolResult): Record<string, unknown> | undefined {
   const item = result.content?.[0];
   if (result.isError || result.content?.length !== 1 || item?.type !== "text" || !item.text) return;
   try {
     const value = JSON.parse(item.text);
-    return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
+    return isRecord(value) ? value : undefined;
   } catch { return; }
 }
 
@@ -80,32 +119,49 @@ export class LoopForgeMcpBridge {
       throw new Error(`Supervisor-owned LoopForge tool cannot be called by the Agent: ${name}`);
     }
     const result = await this.client.callTool(name, args, retainedPrompt);
-    const canRedeliver = name === "loopforge_dream" || name === "loopforge_next" ||
-      (name === "loopforge_operator_assist" && args.operation === "respond");
-    if (!canRedeliver) return { kind: "forward", result };
-    if (name === "loopforge_dream") {
+    const dream = name === "loopforge_dream";
+    const answer = name === "loopforge_operator_assist" && args.operation === "respond";
+    const relay = name === "loopforge_next" && args.currentUserInstruction !== undefined &&
+      args.evaluation === undefined && args.recovery === undefined;
+    if (!dream && !answer && name !== "loopforge_next") return { kind: "forward", result };
+
+    const previous = args.submissionHandle;
+    const invalid = (unconfirmedHandoff = false): BridgeCallResult =>
+      ({ kind: "invalid", reason: "Unverified work transition", unconfirmedHandoff, result });
+    if (dream || answer) {
       const receipt = singleObject(result);
-      const dream = receipt?.dream;
-      if (receipt?.ok === true && dream && typeof dream === "object" &&
-          "delivery" in dream && dream.delivery === "effect" && "applied" in dream && dream.applied === true &&
-          isHandle(receipt.submissionHandle)) {
-        return { kind: "dream_effect", handle: receipt.submissionHandle, result };
+      if (receipt?.ok === true) {
+        const { submissionHandle: current, dream: effect } = receipt;
+        if (receipt.prompt != null || receipt.submission_receipt !== undefined || receipt.error !== undefined ||
+            receipt.submissionError !== undefined || !isHandle(previous) || !heldVersion(previous, current))
+          return invalid();
+        const changed = previous.transactionId !== current.transactionId;
+        if (changed && dream && isRecord(effect) && effect.delivery === "effect" && effect.applied === true)
+          return { kind: "dream_effect", handle: current, result };
+        const unchanged = dream && isRecord(effect) && effect.applied === false && effect.reason === "no_effect" &&
+          effect.delivery === undefined;
+        const duplicate = answer && typeof receipt.answeredRequestId === "string" && receipt.answeredRequestId === args.requestId;
+        return !changed && (unchanged || duplicate) ? { kind: "forward", result } : invalid();
       }
     }
-    // A held prompt retains its original contextMode. Re-delivering it is not
-    // another invocation boundary. Committed transitions carry a submission
-    // receipt. Never infer a new round from transaction IDs:
-    // Dream, instruction edits and operator answers can rotate them.
+
     const classification = classifyLoopForgeNextResult(result);
-    if (classification.kind === "prompt" && classification.metadata.contextMode === "fresh_invocation") {
-      const { ok, submission_receipt, submissionHandle: current } = classification.metadata;
-      const previous = args.submissionHandle;
-      if (ok === true && submission_receipt === undefined && isHandle(previous) && isHandle(current) &&
-          previous.sessionId === current.sessionId && previous.roundId === current.roundId) {
+    if (classification.kind === "prompt") {
+      const metadata = classification.metadata;
+      const { submissionHandle: current, dream: outcome } = metadata;
+      const handoff = !dream && !answer && !relay && metadata.contextMode === "fresh_invocation";
+      if (!isHandle(previous) || metadata.ok !== true ||
+          (metadata.sessionId !== undefined && metadata.sessionId !== previous.sessionId)) return invalid(handoff);
+      // An in-place edit retains the boundary that began the attempt, even L2.
+      if (dream || answer || relay) {
+        if (metadata.submission_receipt !== undefined || metadata.recovery !== undefined ||
+            !heldVersion(previous, current)) return invalid();
+        if (dream && (previous.transactionId === current.transactionId || !isRecord(outcome) ||
+            outcome.delivery !== "full" || outcome.applied !== true)) return invalid();
         return { kind: "forward", classification, result };
       }
-    }
-    if (name !== "loopforge_next" && classification.kind !== "prompt") return { kind: "forward", result };
+      if (!verifiedTransition(previous, args, metadata)) return invalid(handoff);
+    } else if ((dream || answer || relay) && classification.kind !== "error") return invalid();
 
     switch (classification.kind) {
       case "prompt": {

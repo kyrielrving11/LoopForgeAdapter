@@ -1,8 +1,7 @@
+import { nativeWorkspace } from "../fixtures/native-workspace.js";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,8 +14,7 @@ const enabled = process.platform === "win32" && process.env.CLAUDE_RUNTIME_E2E =
 // Real Windows PTY, CLI and hooks. No upstream or user profile is needed.
 for (const length of [38188, 117846]) test("Windows delivers a " + length + "-unit prompt exactly once at startup",
   { skip: !enabled, timeout: 45000 }, async () => {
-    const parent = realpathSync(tmpdir());
-    const root = mkdtempSync(path.join(parent, "lf-long-prompt-"));
+    const { root, cleanup } = nativeWorkspace("lf-long-prompt-");
     const workspace = path.join(root, "workspace");
     const config = path.join(root, "config");
     mkdirSync(workspace); mkdirSync(config);
@@ -95,11 +93,6 @@ for (const length of [38188, 117846]) test("Windows delivers a " + length + "-un
       clearTimeout(timer);
       try { if (invocation) await driver.stopInvocation(invocation, "terminal"); }
       finally { await Promise.all([bridge.close(), relay.close()]); }
-      const target = realpathSync(root);
-      assert.equal(path.dirname(target), parent);
-      assert.match(path.basename(target), /^lf-long-prompt-[a-zA-Z0-9]+$/);
-      // Let Windows release transient file handles after the verified PTY
-      // exit. Persistent cleanup errors still fail the test.
-      await rm(target, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+      await cleanup();
     }
   });

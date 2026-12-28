@@ -62,7 +62,7 @@ test("restart Claude confirms native startup, preserves exact prompt, isolates c
     });
     return pty;
   }, stopProcessTree: async () => pty.kill() });
-  const handle = await driver.startInvocation({ prompt: "exact prompt\nwith newline", metadata: { contextMode: "fresh_invocation", contextReason: "test", submissionHandle: "private-handle" }, workspace: directory, env: { CLAUDE_CONFIG_DIR: config } });
+  const handle = await driver.startInvocation({ prompt: "exact prompt\nwith newline", metadata: { contextMode: "fresh_invocation", contextReason: "first_round", submissionHandle: "private-handle" }, workspace: directory, env: { CLAUDE_CONFIG_DIR: config } });
   try {
     assert.equal(spawned[1].at(-1), "exact prompt\nwith newline");
     assert.ok(!spawned[1].includes("--print"));
@@ -75,7 +75,8 @@ test("restart Claude confirms native startup, preserves exact prompt, isolates c
     assert.match(startupContext, /"authority":"current_prompt_and_live_mcp_schema"/);
     assert.match(startupContext, /"priorConversation":"not_available"/);
     assert.match(startupContext, /"workspace":"continues_across_invocations"/);
-    assert.match(startupContext, /loopforge_status tool \(view="handle"/);
+    assert.match(startupContext, /Initial delivery contains prompt text only/);
+    assert.doesNotMatch(startupContext, /loopforge_status/);
     assert.ok(!startupContext.includes("private-handle"));
     assert.equal(spawned[2].env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
     assert.equal(spawned[2].env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, undefined);
@@ -84,7 +85,10 @@ test("restart Claude confirms native startup, preserves exact prompt, isolates c
     await driver.stopInvocation(handle, "terminal");
     assert.throws(() => readFileSync(settingsPath, "utf8"));
     assert.throws(() => handle.write("late input"), /ended/);
-  } finally { pty.kill(); }
+  } finally {
+    await driver.stopInvocation(handle, "adapter_error").catch(() => undefined);
+    pty.kill();
+  }
 }));
 
 test("Claude resumes the requested native session and confirms its identity and exact prompt", async () => fixture(async (directory) => {
@@ -134,8 +138,8 @@ test("restart Claude stops the old host before a replacement starts", async () =
     order.push(`start:${args.at(-1)}`);
     const pty = new FakePty(); processes.push(pty); startup(options, directory, args.at(-1)!, `native-${processes.length}`); return pty;
   }, stopProcessTree: async () => { order.push("stop"); processes.at(-1)!.kill(); } });
-  const first = await driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace: directory });
-  const second = await driver.replaceInvocation(first, { prompt: "second", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace: directory });
+  const first = await driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace: directory });
+  const second = await driver.replaceInvocation(first, { prompt: "second", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace: directory });
   assert.deepEqual(order, ["start:first", "stop", "start:second"]);
   assert.notEqual(first.sessionId, second.sessionId);
   await assert.rejects(driver.stopInvocation(first, "terminal"), /inactive/);
@@ -166,7 +170,7 @@ test("Windows waits for the PTY exit event after a partial tree stop without kil
       },
     });
     const first = await driver.startInvocation({ prompt: "first", workspace: directory,
-      metadata: { contextMode: "fresh_invocation", contextReason: "test" } });
+      metadata: { contextMode: "fresh_invocation", contextReason: "first_round" } });
     await driver.stopInvocation(first, "terminal");
     assert.deepEqual(events, ["native exit", "output closed", "input", "worker"]);
     assert.equal(pty.destroyed, false);
@@ -176,9 +180,9 @@ test("Claude missing exit confirmation never authorizes replacement or fabricate
   const pty = new FakePty();
   let starts = 0;
   const driver = new ClaudeCodeDriver({ reuseProcess: false, executable: "claude", ptyFactory: (_file, args, options) => { starts++; startup(options, directory, args.at(-1)!); return pty; }, stopProcessTree: async () => {} });
-  const first = await driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace: directory });
+  const first = await driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace: directory });
   pty.emitExit = false;
-  await assert.rejects(driver.replaceInvocation(first, { prompt: "never delivered", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace: directory }), /termination could not be confirmed/);
+  await assert.rejects(driver.replaceInvocation(first, { prompt: "never delivered", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace: directory }), /termination could not be confirmed/);
   assert.equal(starts, 1);
   pty.emitExit = true;
   pty.kill();
@@ -203,7 +207,7 @@ test("Claude keeps external MCP and waits for this runtime's private tool list b
     spawned();
     return pty;
   }, stopProcessTree: async () => pty.kill() });
-  const starting = driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace: directory, mcpConfigPath: base,
+  const starting = driver.startInvocation({ prompt: "first", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace: directory, mcpConfigPath: base,
     bridge: { serverName: "loopforge-adapter", command: process.execPath, args: ["bridge"], env: { PRIVATE_ENDPOINT: "local" } } });
   void starting.catch(() => undefined);
   try {
@@ -245,7 +249,7 @@ test("Claude never confirms a resume with an unpublished bridge list and cleans 
     return pty;
   }, stopProcessTree: async () => pty.kill() });
   await assert.rejects(driver.startInvocation({ workspace: directory, resumeSessionId: "old", prompt: "resume",
-    metadata: { contextMode: "same_invocation", contextReason: "test" },
+    metadata: { contextMode: "same_invocation", contextReason: "agent_continuation" },
     bridge: { serverName: "loopforge-adapter", command: process.execPath, args: ["bridge"], env: {} } }), /resume session confirmation timed out/);
   assert.equal(await pending, null);
   assert.equal(pty.exitsEmitted, 1);
@@ -303,7 +307,7 @@ test("native session readiness alone permits no tools; only the current session'
     spawned(); return pty;
   }, stopProcessTree: async () => pty.kill() });
   const prompt = "中文与 emoji 🧪\n  exact indentation\r\ntrailing space ";
-  const starting = driver.startInvocation({ prompt, metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace: directory });
+  const starting = driver.startInvocation({ prompt, metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace: directory });
   let ready = false;
   void starting.then(() => { ready = true; }, () => {});
   await spawnReady;
@@ -337,7 +341,7 @@ for (const received of [undefined, "expected prompt "]) test(`a ${received === u
     endpoint = { address: options.env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: options.env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
     spawned(); return pty;
   }, stopProcessTree: async () => pty.kill() });
-  const starting = driver.startInvocation({ prompt: "expected prompt", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace: directory });
+  const starting = driver.startInvocation({ prompt: "expected prompt", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace: directory });
   void starting.catch(() => undefined);
   await spawnReady;
   await callClaudeLifecycleHook(endpoint, { hook_event_name: "SessionStart", source: "startup", session_id: "native", cwd: directory });
@@ -359,7 +363,7 @@ for (const cause of ["timeout", "exit"]) test(`prompt delivery ${cause} never re
     endpoint = { address: options.env.LOOPFORGE_CLAUDE_HOOK_ENDPOINT!, token: options.env.LOOPFORGE_CLAUDE_HOOK_TOKEN! };
     spawned(); return pty;
   }, stopProcessTree: async () => pty.kill() });
-  const starting = driver.startInvocation({ prompt: "not confirmed", metadata: { contextMode: "fresh_invocation", contextReason: "test" }, workspace: directory });
+  const starting = driver.startInvocation({ prompt: "not confirmed", metadata: { contextMode: "fresh_invocation", contextReason: "first_round" }, workspace: directory });
   void starting.catch(() => undefined);
   await spawnReady;
   await callClaudeLifecycleHook(endpoint, { hook_event_name: "SessionStart", source: "startup", session_id: "native", cwd: directory });

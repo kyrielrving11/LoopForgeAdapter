@@ -59,10 +59,20 @@ MCP configuration. They do not pass through the LoopForge client.
 | `same_invocation` (L1) | Deliver the exact `loopforge_next` result to the current native session |
 | `same_round_retry` (L0) | Deliver the exact result to the current native session |
 | New `fresh_invocation` boundary (L2) | Withhold the result from the old invocation and start a clean native session |
-| Held L2 prompt redelivery | Refresh the same session when the session and round still match and no submission receipt is present |
+| Held update at any level | Validate the operation, session and round. Refresh in place without a submission receipt |
+| No-op Dream or repeated identical operator answer | Forward the acknowledgement with the unchanged handle |
+| Agent checkpoint recovery | Verify the requested target, restore status and redo round before starting a clean session |
 | Applied Dream with effect-only delivery | Forward the receipt and bind compact recovery to the new version |
 | Terminal result | Stop the host and print the result for the operator |
-| Error or invalid envelope | Deliver the original result; do not invent a context transition |
+| Explicit tool refusal | Return the error in the current conversation |
+| Unverified clean handoff on a controlled host | Retire the old execution and stop before scheduling a successor |
+| Other invalid work transition | Withhold the unverified content and return `outcome_unknown` |
+
+The bridge checks the mode, reason and level together. For an accepted
+submission the receipt must refer to the submitted round and transaction.
+For a rejected attempt it must name the same round with no committed record.
+The agent's checkpoint path returns a verified recovery result independently
+of the evaluation receipt. A stale handle cannot advance work.
 
 In `restart` mode, replacement requires confirmed process exit before a new
 Claude process starts. In `reuse` mode, the old invocation is suspended, then
@@ -141,7 +151,8 @@ A changed version, unsupported view or missing fragment stops recovery.
 An effect-only Dream updates the expected handle. The host binds a fresh
 `setCompactReader` callback at each change of work version. It cannot use a
 cached prompt as the hook reply. The hook formats a position, counts and
-conditional read routes from an allowlist. Full input text, summaries, notes,
+conditional read routes from an allowlist. Review marks and object matches
+carry counts and links. Full input text, summaries, notes,
 command results and unknown fields stay out of its reply. The model can
 request a complete snapshot with `view="current", select="restore"`.
 

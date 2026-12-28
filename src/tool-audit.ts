@@ -1,4 +1,4 @@
-import type { McpToolResult } from "./mcp/loopforge-result.js";
+import { contextReasons, type McpToolResult } from "./mcp/loopforge-result.js";
 
 export function label(value: unknown, allowed: readonly string[]): string {
   return typeof value === "string" && allowed.includes(value) ? value : "unknown";
@@ -10,8 +10,7 @@ const tools = ["loopforge_status", "loopforge_replay", "loopforge_next", "loopfo
   "loopforge_checkpoint", "loopforge_operator_assist"];
 
 export function contextReason(value: unknown): string {
-  return label(value, ["first_round", "agent_requested", "agent_continuation", "recovery_redo",
-    "enforcement_retry", "invocation_recovery"]);
+  return label(value, contextReasons);
 }
 
 export type ToolAudit = {

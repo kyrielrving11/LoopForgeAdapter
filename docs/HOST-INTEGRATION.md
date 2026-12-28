@@ -39,14 +39,11 @@ fixed host-boundary note. The compact hook calls the active `setCompactReader`
 callback for a verified work index. Each read requires matching handles,
 a consistent snapshot and a live execution owner. An absent reader blocks
 the hook. Startup prompts cannot serve as a recovery response.
-The startup note marks
-prior conversation unavailable for a clean session and available when resuming
-the exact existing Claude transcript. On startup and clear, a fixed transport
-note points to the live status handle view: the initial prompt arrives as
-text without a submission handle. No handle is inferred or filled in. Dynamic LoopForge
-metadata remains in the supervisor for routing and is not copied into model
-context; the current prompt and live MCP schema carry the authoritative round
-facts and boundary. This keeps hook context stable across rounds and prevents
+The note tells Claude whether the previous transcript is available. On
+startup and clear, it also identifies the initial delivery as prompt text
+only. The opening and live MCP schema explain how to fetch the handle.
+The adapter never infers a handle. The supervisor keeps routing metadata
+private. Stable hook context prevents
 submission handles, session IDs, guidance and arbitrary extension fields from
 becoming a second model-facing source.
 

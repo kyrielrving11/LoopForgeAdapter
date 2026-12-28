@@ -14,15 +14,20 @@ const live = { ok: true, loopId, view: "handle", round: 2, attempt: 1, status: "
 const work = { forOrientationOnly: true, deliveryRef: plan,
   selected: 0, updated: 0, continuingParts: 1, revalidationParts: 0, hardConstraints: 1,
   withdrawals: 0, unresolved: 0, retired: 0, scoped: false, relay: false, answers: 0, handoff: false,
-  retryPending: false, restored: false, heldDreams: 1, memoryEntries: 2, pendingChanges: 0,
-  read: { restore: { loopId, view: "current", select: "restore" } } };
+  retryPending: false, restored: false, heldDreams: 1, memoryEntries: 2, pendingChanges: 0, markedForReview: 0, objectMatches: 0,
+  read: { restore: { loopId, view: "current", select: "restore" },
+      select: ["task", "focus", "handoff", "draft"], views: ["inputs", "memory", "history"] } };
 const held = { heldId: live.heldId, round: 2, attempt: 1, status: "running", work };
 const row = JSON.stringify(held);
 function client(change: object = {}, replacement?: object, finalHandle = {}): LoopForgeMcpClient {
   let checked = false;
   return {
     async listTools() { return [{ name: "loopforge_status", inputSchema: {
-      properties: { view: { enum: ["handle", "current"] } } } }]; },
+      properties: {
+        view: { enum: ["handle", "current", "inputs", "memory"] },
+        select: { enum: ["task", "focus", "draft", "handoff", "restore", "directory", "active"] },
+        section: { enum: ["revisit", "matches", "changes"] },
+      } } }]; },
     async callTool(name, args) {
       assert.equal(name, "loopforge_status");
       assert.equal(args.loopId, loopId);
@@ -60,13 +65,16 @@ test("compact whitelists notices and read routes without copying any source body
     ...held, active: [{ text: privateText }], observations: [privateText],
     work: { ...work, acceptance: { task: privateText }, memory: privateText, unknown: privateText,
       revalidationParts: 1, unresolved: 1, withdrawals: 1, retired: 1, scoped: true,
-      answers: 1, relay: true, handoff: true, retryPending: true, pendingChanges: 1 },
+      answers: 1, relay: true, handoff: true, markedForReview: 1, objectMatches: 2, pendingChanges: 1 },
   }), loopId, handle);
   for (const word of ["review only", "prior-branch", "Verify unresolved", "withdrawals (1)",
-    "Operator answers", "relay", "select=handoff", "Retry pending", "section=changes"])
+    "Operator answers", "relay", "select=handoff", "section=revisit", "section=matches", "section=changes"])
     assert.ok(notice.includes(word));
   assert.doesNotMatch(notice, /DO_NOT_FORWARD|transactionId|snapshotRef|deliveryRef/);
   assert.ok(Buffer.byteLength(notice) < 1300);
+  const retry = await restoreCurrent(client({}, { ...held, work: { ...work, retryPending: true } }), loopId, handle);
+  assert.match(retry, /Retry pending/);
+  assert.doesNotMatch(retry, /select=handoff/);
 });
 
 test("compact binds the work index to the live version before and after reading", async () => {
@@ -77,6 +85,10 @@ test("compact binds the work index to the live version before and after reading"
     { ...held, work: { ...work, read: null } },
     { ...held, work: { ...work, withdrawals: undefined } },
     { ...held, work: { ...work, memoryEntries: -1 } },
+    { ...held, work: { ...work, objectMatches: 3 } },
+    { ...held, work: { ...work, markedForReview: -1 } },
+    { ...held, work: { ...work, retryPending: true, handoff: true } },
+    { ...held, work: { ...work, read: { ...work.read, select: ["focus"] } } },
     { ...held, work: { ...work, hardConstraints: "malformed" } },
     { ...held, work: { ...work, restored: 0 } },
   ]) await assert.rejects(restoreCurrent(client({}, replacement), loopId, handle));

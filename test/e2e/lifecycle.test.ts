@@ -157,6 +157,16 @@ test("real LoopForge operator answer refreshes L2 in place and the new handle co
       assert.equal(answeredPrompt.metadata.contextReason, "first_round");
       const handle = answeredPrompt.metadata.submissionHandle;
       assert.notDeepEqual(handle, initialHandle);
+      assert.doesNotMatch(answeredPrompt.prompt, /## New conversation|How to Complete/);
+      const duplicate = await supervisor.handleAgentToolCall("loopforge_operator_assist", {
+        operation: "respond", submissionHandle: handle, requestId: requestBody.requestId,
+        response: "Continue with the conservative option.",
+      });
+      assert.equal(duplicate.kind, "deliver");
+      assert.equal(duplicate.result.content?.length, 1);
+      assert.equal(JSON.parse(duplicate.result.content![0]!.text!).answeredRequestId, requestBody.requestId);
+      assert.doesNotMatch(JSON.stringify(duplicate.result), /conservative option|submission_receipt/);
+      assert.equal(host.starts.length, 1);
       const completed = await supervisor.handleAgentToolCall("loopforge_next", {
         submissionHandle: handle,
         evaluation: { decision: "complete", memory_patch: {} },

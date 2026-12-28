@@ -9,18 +9,29 @@ function positive(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
+const currentSelectors = ["task", "focus", "handoff", "draft"];
+function includesAll(value: unknown, required: string[]): boolean {
+  return Array.isArray(value) && required.every(key => value.includes(key));
+}
+
 /** Format only verified position, counts and read routes. Never quote source
  * material, cached prompts or unknown fields returned by a newer producer. */
 function orientation(loopId: string, round: number, attempt: number, work: Record<string, unknown>): string {
   for (const name of ["selected", "updated", "continuingParts", "revalidationParts", "unresolved",
-    "withdrawals", "retired", "hardConstraints", "answers", "heldDreams", "memoryEntries", "pendingChanges"]) {
+    "withdrawals", "retired", "hardConstraints", "answers", "heldDreams", "memoryEntries", "pendingChanges",
+    "markedForReview", "objectMatches"]) {
     if (work[name] !== 0 && !positive(work[name])) throw new Error("Invalid count in current work field " + name);
   }
   for (const name of ["retryPending", "restored", "handoff", "relay", "scoped"]) {
     if (typeof work[name] !== "boolean") throw new Error("Invalid flag in current work field " + name);
   }
-  if (!object(work.read) || !isDeepStrictEqual(work.read.restore, { loopId, view: "current", select: "restore" }))
-    throw new Error("Missing full work read route");
+  if (!object(work.read) || !isDeepStrictEqual(work.read.restore, { loopId, view: "current", select: "restore" }) ||
+      !includesAll(work.read.select, currentSelectors) || !includesAll(work.read.views, ["inputs", "memory"]))
+    throw new Error("Missing work read route");
+  if ((work.markedForReview as number) > (work.memoryEntries as number) ||
+      (work.objectMatches as number) > (work.memoryEntries as number) ||
+      (work.handoff && (work.retryPending || work.restored)))
+    throw new Error("Contradictory current work index");
   const lines = [
     "Loop " + JSON.stringify(loopId) + " · round " + round + " · attempt " + attempt + ". Continue this work.",
     "Use loopforge_status(loopId, view=current) with select=task for task and acceptance" +
@@ -47,6 +58,8 @@ function orientation(loopId: string, round: number, attempt: number, work: Recor
     lines.push("Use view=memory for Loop Memory (" + work.memoryEntries +
       (work.memoryEntries === 1 ? " entry)." : " entries).") +
       (work.heldDreams ? " See select=draft for saved work." : "") +
+      (work.markedForReview ? " Marked for review (" + work.markedForReview + ") section=revisit." : "") +
+      (work.objectMatches ? " Object matches (" + work.objectMatches + ") section=matches." : "") +
       (work.pendingChanges ? " Check section=changes." : ""));
   return lines.join("\n");
 }
@@ -55,9 +68,15 @@ function orientation(loopId: string, round: number, attempt: number, work: Recor
  * back to a potentially obsolete initial prompt, or enter resume here. */
 export async function restoreCurrent(client: LoopForgeMcpClient, loopId: string, expected: Handle): Promise<string> {
   const schema = (await client.listTools()).find(t => t.name === "loopforge_status")?.inputSchema;
-  const views = (schema as { properties?: { view?: { enum?: unknown } } })?.properties?.view?.enum;
-  if (!Array.isArray(views) || !views.includes("current") || !views.includes("handle"))
-    throw new Error("Missing current/handle read capabilities");
+  const properties = object(schema) && object(schema.properties) ? schema.properties : {};
+  const supports = (field: string, required: string[]) => {
+    const spec = properties[field];
+    return object(spec) && includesAll(spec.enum, required);
+  };
+  if (!supports("view", ["handle", "current", "inputs", "memory"]) ||
+      !supports("select", [...currentSelectors, "restore", "directory", "active"]) ||
+      !supports("section", ["changes", "matches", "revisit"]))
+    throw new Error("Missing current work read capabilities");
   const status = async (view: string, cursor?: string) => singleObject(
     await client.callTool("loopforge_status", { loopId, view, ...(cursor ? { cursor } : {}) }));
   const verify = async () => {

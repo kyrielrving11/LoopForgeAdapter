@@ -123,24 +123,30 @@ Agent 编写轮次提交。LoopForge 字段含义以其实时工具 schema、提
 
 LoopForge 的 `same_invocation`（L1）和 `same_round_retry`（L0）都作为
 `loopforge_next` 的 MCP 返回值交给当前 Claude session，适配器不清空会话、
-不重启 MCP server，也不调用 `invocationLost`。`fresh_invocation`（L2）才
-会撤下旧 invocation 并创建干净的 Claude session；在 `reuse` 模式下通过
-同一 PTY 的 `/clear` 建立新 session。新 session 也可能仍是同一个逻辑轮次，
+不重启 MCP server，也不调用 `invocationLost`。确认需要新会话后，适配器才会撤下旧执行者。
+在 `reuse` 模式下，适配器通过同一 PTY 的 `/clear` 建立新会话。
+丢失会话后的恢复仍可处在同一个逻辑轮次，
 不可用 Claude session 数推算 LoopForge 轮次。
 
-Dream 返回完整提示、转交人工答复或 `next` 重发提示时，提示可能保留原来的
-L2 标记。如果新旧句柄属于同一个 LoopForge 会话和轮次，且没有提交回执，
-适配器会在当前 Claude 会话内更新提示。下一次提交请使用最新返回的
-`submissionHandle`。
+Dream 返回完整提示、转交人工答复或只用 `next` 补充指令时，`Held update` 可能保留原来的
+L2 标记。适配器核对操作、会话和轮次后，在当前 Claude 会话内更新提示。
+正常交轮会核对原轮次和提交回执。回滚则核对检查点、恢复结果和重做轮次。
+
+Dream 写入成功时默认返回简短回执和新句柄。`no_effect` 保留原句柄，不带提示正文和投递模式。
+重复发送相同的人工答复只返回确认。遇到 `submission_handle_mismatch` 时，先查看
+`view="current"` 和 `view="handle"`，确认原操作仍适用后再提交。
 
 普通拒收在当前会话内修复。每次压缩恢复时，适配器核对分支、轮次、尝试、工作标识和投递版本，
 只补充位置、必要提醒和查阅入口。若核对失败或读取期间收到新请求，本次恢复会中止。
 原始任务、验收、上轮报告、记忆正文和命令结果均不会被自动重发。
+若提示有待复查记忆或对象匹配，可用 `view="memory"` 配合 `section="revisit"` 或
+`section="matches"` 查询。
 
 用 `loopforge_status(loopId, view="current")` 定位当前工作。加 `select="task"` 查任务声明和硬约束，
 加 `select="focus"` 查当前选中内容及更新，加 `select="handoff"` 查上轮作者报告。
 如需完整工作快照，加 `select="restore"`。操作依赖旧授权时，先用 `view="inputs", select="active"`
-核对有效范围、撤回和待核实的指令。
+核对有效范围、撤回和待核实的指令。后续读取可带上索引的 `snapshotRef` 来核对版本。
+若返回 `cursor_expired`，请重新读取当前索引。
 
 ### 可信宿主提供首份委托
 
