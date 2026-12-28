@@ -211,7 +211,7 @@ test("audit separates agent reads, error results and exceptions without recordin
   const supervisor = new LoopForgeSupervisor({ host: new FakeHost(), loopforge, workspace, onAudit: event => audit.push(event) });
   try {
     await supervisor.start({});
-    await supervisor.handleAgentToolCall("loopforge_status", { view: "memory", section: "revisions", memoryId: "private" });
+    await supervisor.handleAgentToolCall("loopforge_status", { view: "memory", section: "revisions", memoryIds: ["private"] });
     await supervisor.handleAgentToolCall("loopforge_status", { view: "memory", section: "revisit" });
     await supervisor.handleAgentToolCall("loopforge_status", { view: "current", select: "handoff" });
     await supervisor.handleAgentToolCall("loopforge_status", { view: "private", section: "private", select: "private" });

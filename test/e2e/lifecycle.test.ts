@@ -258,7 +258,7 @@ test("a refused transcript leaves a paused Dream recoverable without a round or 
     assert.deepEqual(state.rounds, []);
     await retry.resume({ loopId, invocationLost: true });
     assert.doesNotMatch(retryHost.starts[0]!.prompt, /Retain stable ordering/);
-    const memory = await third.callTool("loopforge_status", { loopId, view: "memory", memoryId: "order" });
+    const memory = await third.callTool("loopforge_status", { loopId, view: "memory", memoryIds: ["order"] });
     assert.match(JSON.stringify(memory.content), /Retain stable ordering/);
     assert.equal(retryHost.starts[0]!.metadata.round, 1);
     assert.equal(readFileSync(path.join(project, "marker"), "utf8"), "before pause");

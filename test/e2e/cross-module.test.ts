@@ -232,7 +232,7 @@ test("a short Dream refreshes the host without exposing a marked note until requ
     assert.match(host.starts.at(-1)!.prompt, /Verify the opening balance/);
     const handoff = await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "current", select: "handoff" });
     assert.equal(JSON.parse(handoff.result.content![0]!.text!).items[0].handoff.report, "Verify the opening balance");
-    const read = await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory", memoryId: "refund" });
+    const read = await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory", memoryIds: ["refund"] });
     assert.ok(JSON.stringify(read.result).includes(secret));
     assert.ok(events.some(e => e.select === "draft"));
     assert.ok(events.some(e => e.section === "revisit"));
@@ -250,7 +250,7 @@ test("independent reads, compaction and committed successors remain distinguisha
     const notice = await host.compact!();
     assert.doesNotMatch(notice, /Private research input|internal-note/);
     assert.match(notice, /1 entry.*select=draft/);
-    await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory", section: "directory" });
+    await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory" });
     assert.equal(await host.compact!(), notice);
     await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
     assert.equal(await supervisor.pause({ invocation: first, event: { type: "turn_ended", reason: "response_completed" } }), undefined);
@@ -366,7 +366,7 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     assert.match(after, /Retry pending/);
     assert.match(after, /withdrawals \(1\)/);
     for (const marker of [revoke, permission, first, updated]) assert.ok(!after.includes(marker));
-    assert.ok(JSON.stringify(await read("memory", { memoryId: id })).includes(updated));
+    assert.ok(JSON.stringify(await read("memory", { memoryIds: [id] })).includes(updated));
     assert.equal(readFileSync(path.join(project, "one.cjs"), "utf8"), implementation);
     writeFileSync(path.join(project, "two.cjs"), implementation);
     const done = await act("next", { evaluation: { decision: "complete", memory_patch: {} } });
