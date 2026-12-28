@@ -201,21 +201,24 @@ test("a short Dream refreshes the host without exposing a marked note until requ
     const after = await live(core, loopId);
     assert.notDeepEqual(after, before);
     await host.compact!();
-    for (const query of [{ view: "memory", section: "revisit" }, { view: "current", select: "handoff" }]) {
+    for (const query of [{ view: "memory", section: "revisit" }, { view: "current", select: "draft" }]) {
       const status = await supervisor.handleAgentToolCall("loopforge_status", { loopId, ...query });
       const items = JSON.parse(status.result.content![0]!.text!).items;
       assert.match(JSON.stringify(items), /Cutoff/);
       assert.doesNotMatch(JSON.stringify(items), /First refund/);
     }
     assert.deepEqual(await live(core, loopId), after);
-    const submit = await act("next", { evaluation: { decision: "continue",
+    const submit = await act("next", { evaluation: { decision: "continue", output_summary: "Verify the opening balance",
       next_context: "fresh_invocation", memory_patch: {} } });
     assert.equal(submit.kind, "handoff");
     assert.match(host.starts.at(-1)!.prompt, /1 marked for review/);
     assert.doesNotMatch(host.starts.at(-1)!.prompt, /First refund/);
+    assert.match(host.starts.at(-1)!.prompt, /Verify the opening balance/);
+    const handoff = await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "current", select: "handoff" });
+    assert.equal(JSON.parse(handoff.result.content![0]!.text!).items[0].handoff.report, "Verify the opening balance");
     const read = await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory", memoryId: "refund" });
     assert.ok(JSON.stringify(read.result).includes(secret));
-    assert.ok(events.some(e => e.select === "handoff"));
+    assert.ok(events.some(e => e.select === "draft"));
     assert.ok(events.some(e => e.section === "revisit"));
     assert.doesNotMatch(JSON.stringify(events), /First refund|Cutoff/);
   } finally { await close(); }

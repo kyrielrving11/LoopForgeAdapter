@@ -45,7 +45,7 @@ export class ToolObserver {
       type: "tool_call", origin, tool, currentSessionHash, call: ++this.count,
       ...(view ? { view, page: args.cursor !== undefined } : {}),
       ...(view && args.select !== undefined ? {
-        select: label(args.select, ["active", "read", "initial", "directory", "focus", "handoff", "compare"]),
+        select: label(args.select, ["active", "read", "initial", "directory", "focus", "handoff", "draft", "compare"]),
       } : {}),
       ...(view === "memory" ? {
         section: args.section === undefined ? "omitted" : label(args.section, sections),
