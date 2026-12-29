@@ -206,7 +206,7 @@ test("Supervisor keeps same-round retry in the same invocation", async () => tem
 test("audit separates agent reads, error results and exceptions without recording arguments", async () => tempWorkspace(async workspace => {
   const audit: Array<Record<string, unknown>> = [];
   const loopforge = new FakeLoopForge([prompt("private", "fresh_invocation"),
-    { content: [{ type: "text", text: "文" }] }, { content: [] }, { content: [] }, { isError: true, content: [] }]);
+    { agentText: "文", content: [{ type: "text", text: "private receipt" }] }, { content: [] }, { content: [] }, { isError: true, content: [] }]);
   const supervisor = new LoopForgeSupervisor({ host: new FakeHost(), loopforge, workspace, onAudit: event => audit.push(event) });
   try {
     await supervisor.start({});

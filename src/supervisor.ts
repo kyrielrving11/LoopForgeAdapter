@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { HostCapabilities, HostDriver, InvocationHandle, InvocationInput, InvocationStopReason, TurnStop } from "./host/contracts.js";
 import { contextReason, label, ToolObserver, type ToolAudit } from "./tool-audit.js";
 import { LoopForgeMcpBridge, singleObject, type BridgeCallResult, type LoopForgeMcpClient, type McpToolDefinition } from "./mcp/bridge.js";
-import { BridgeControlServer, type BridgeControlRequest, type BridgeControlResponse, type BridgeToolDecision } from "./mcp/control.js";
+import { BridgeControlServer, bridgeResultForAgent, type BridgeControlRequest, type BridgeControlResponse, type BridgeToolDecision } from "./mcp/control.js";
 import { classifyLoopForgePromptResult, isRecord, type McpToolResult } from "./mcp/loopforge-result.js";
 
 const REQUIRED_AUTOMATIC_CAPABILITIES: Array<keyof HostCapabilities> = [
@@ -198,7 +198,8 @@ export class LoopForgeSupervisor {
         const bound = owner ? owner.bind(name, input) : input;
         const run = () => this.dispatchAgentTool(current, name, bound);
         return this.toolObserver
-          ? await this.toolObserver.observe("agent", this.sessionHash(current.sessionId), name, input, run, value => value.result)
+          ? await this.toolObserver.observe("agent", this.sessionHash(current.sessionId), name, input, run,
+            value => bridgeResultForAgent(this.controlDecision(value)) ?? "")
           : await run();
       } finally { release?.(); }
     });
@@ -575,7 +576,7 @@ export class LoopForgeSupervisor {
         return { kind: "deliver", invocationId: current.invocationId, result: {
           isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error: {
             code: "outcome_unknown",
-            message: "Unverified result. Read loopforge_status for the last receipt and live handle before retrying.",
+            message: "Unverified result. Check last_submission via loopforge_status(view=session) and review history. Do not repeat unconfirmed effects.",
           } }) }],
         } };
       case "inactive":

@@ -233,7 +233,7 @@ session ID 以供后续恢复。
 |---|---|
 | `compaction` | 原生 PostCompact 报告完成压缩，触发方式为 auto、manual 或 unknown。auto 也可能包含空闲压缩 |
 | `compact` | SessionStart 恢复请求的 observed、prepared 或 blocked。同一会话以 sequence 配对。prepared 只说明已经构造恢复内容 |
-| `adapter_audit` 的 tool_call 和 tool_result | 按 call 配对。origin 为 agent 时来自模型工具入口，为 compact 时来自私有 `loopforge/host` 恢复读取。只记录工具类型、枚举选择、是否分页、耗时和文本字节数等，不保存查询值、摘要、回包或记忆正文 |
+| `adapter_audit` 的 tool_call 和 tool_result | 按 call 配对。origin 为 agent 时来自模型工具入口，为 compact 时来自私有 `loopforge/host` 恢复读取。只记录工具类型、枚举选择、是否分页、耗时和文本字节数等，不保存查询值、摘要、回包或记忆正文。模型侧按准备发给模型的文本计数，交接或停止时未发给原会话的回复计为零 |
 | `handoff_result` 与 `next_result` | 前者记录受控交接及实际开场摘要，后者记录 next 的选择和分派。两者可对应同一次交接。 |
 | `turn_waiting`、`turn_ended` 与 `pause_result` | 分别表示等待在途操作、可处理的回答结束和暂停结果。unconfirmed 表示工作身份不足以确认结束。退出码或暂停记录不能替代独立验收 |
 

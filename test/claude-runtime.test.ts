@@ -300,9 +300,9 @@ test("reused Claude confirms a new session, replaces private metadata and keeps 
     assert.notEqual(first.invocationId, second.invocationId);
     assert.match(JSON.stringify(oldGate), /deny/);
     const context = ((nextMetadata?.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "";
-    assert.match(context, /"authority":"current_prompt_and_live_mcp_schema"/);
-    assert.match(context, /"workspace":"continues_across_invocations"/);
-    assert.match(context, /Initial delivery contains prompt text only/);
+    assert.match(context, /current prompt and live MCP schema/);
+    assert.match(context, /The workspace continues/);
+    assert.match(context, /LoopForge started a new conversation/);
     assert.doesNotMatch(context, /loopforge_status/);
     assert.ok(!context.includes("contextReason"));
     assert.ok(!context.includes("submissionHandle"));

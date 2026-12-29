@@ -92,7 +92,7 @@ async function run(): Promise<void> {
         }
         case "tools/call": {
           const name = request.params?.name;
-          const args = request.params?.arguments;
+          const args = request.params?.arguments === undefined ? {} : request.params.arguments;
           if (typeof name !== "string" || !isRecord(args)) {
             errorReply(request.id, -32602, "tools/call requires a tool name and object arguments");
             return;

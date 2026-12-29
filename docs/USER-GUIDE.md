@@ -311,7 +311,7 @@ with one warning. Treat gaps as missing observations.
 |---|---|
 | `compaction` | Native PostCompact with auto, manual or unknown trigger. Auto can include idle compaction. |
 | `compact` | SessionStart recovery observed, prepared or blocked. Pair by session hash and sequence. Prepared only means the hook response was built. |
-| `tool_call` and `tool_result` | Pair by call number. Origin agent identifies the agent entry point. Origin compact identifies a private `loopforge/host` read. Only enumerated selectors, flags, timings and response text byte counts are recorded. |
+| `tool_call` and `tool_result` | Pair by call number. Origin agent identifies the agent entry point. Origin compact identifies a private `loopforge/host` read. Only enumerated selectors, flags, timings and text byte counts are recorded. Agent bytes count response text prepared for the model. A reply withheld on handoff or stop counts as zero. |
 | `handoff_result` and `next_result` | Confirmed controlled handoff and actual opening digest versus next routing. A single transition may produce both. |
 | `turn_waiting`, `turn_ended`, `pause_result` | Outstanding work, actionable turn end and pause outcome. An unconfirmed work identity prevents a clean-drain inference. |
 

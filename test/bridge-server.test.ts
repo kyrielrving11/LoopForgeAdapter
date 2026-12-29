@@ -20,6 +20,10 @@ test("Claude-facing MCP bridge withholds a fresh boundary response", async () =>
     if (request.type === "list_tools") {
       return { type: "list_tools_result", requestId: request.requestId, tools: [{ name: "loopforge_next" }] };
     }
+    if (request.name === "loopforge_status") {
+      return { type: "call_tool_result", requestId: request.requestId,
+        decision: { kind: "deliver", result: { content: [{ type: "text", text: JSON.stringify(request.args) }] } } };
+    }
     return {
       type: "call_tool_result",
       requestId: request.requestId,
@@ -55,10 +59,14 @@ test("Claude-facing MCP bridge withholds a fresh boundary response", async () =>
     assert.equal(await lifecycle.waitForToolList(), true);
     write({ jsonrpc: "2.0", id: 3, method: "ping", params: {} });
     assert.deepEqual(JSON.parse(await readLine(lines)).result, {});
-    write({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "loopforge_next", arguments: {} } });
+    write({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "loopforge_status" } });
+    assert.equal(JSON.parse(await readLine(lines)).result.content[0].text, "{}");
+    write({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "loopforge_status", arguments: null } });
+    assert.equal(JSON.parse(await readLine(lines)).error.code, -32602);
+    write({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "loopforge_next", arguments: {} } });
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.equal(child.exitCode, null);
-    assert.equal(outputLines.length, 3);
+    assert.equal(outputLines.length, 5);
   } finally {
     lines.close();
     child.kill();

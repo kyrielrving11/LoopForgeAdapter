@@ -37,7 +37,7 @@ for (const reuseProcess of [false, true]) test(`Claude receives a fresh successo
           const round = Math.floor(step / 3) + 1;
           const phase = step++ % 3;
           if (phase === 0) {
-            assert.ok(messages.includes("Initial delivery contains prompt text only"));
+            assert.ok(messages.includes("LoopForge started a new conversation"));
             assert.ok(!messages.includes("transactionId") && !messages.includes("local_tool_"));
             assert.ok(messages.includes(`LoopForge Round ${round}`));
             if (round > 1) assert.ok(messages.includes(`SAMPLE_REVISION_${round - 1}_END`));

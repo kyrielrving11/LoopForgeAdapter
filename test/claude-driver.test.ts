@@ -72,10 +72,9 @@ test("restart Claude confirms native startup, preserves exact prompt, isolates c
     const settings = readFileSync(settingsPath, "utf8");
     assert.ok(!settings.includes("private-handle"));
     assert.ok(settings.includes("PostToolUseFailure"));
-    assert.match(startupContext, /"authority":"current_prompt_and_live_mcp_schema"/);
-    assert.match(startupContext, /"priorConversation":"not_available"/);
-    assert.match(startupContext, /"workspace":"continues_across_invocations"/);
-    assert.match(startupContext, /Initial delivery contains prompt text only/);
+    assert.match(startupContext, /current prompt and live MCP schema/);
+    assert.match(startupContext, /The workspace continues/);
+    assert.match(startupContext, /LoopForge started a new conversation/);
     assert.doesNotMatch(startupContext, /loopforge_status/);
     assert.ok(!startupContext.includes("private-handle"));
     assert.equal(spawned[2].env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
@@ -123,7 +122,7 @@ test("Claude resumes the requested native session and confirms its identity and 
     assert.ok(!spawned[1].includes("--session-id"));
     assert.equal(spawned[1].at(-1), "continued L1 prompt");
     assert.equal(invocation.sessionId, sessionId);
-    assert.match(startupContext, /"priorConversation":"available"/);
+    assert.match(startupContext, /resumed this conversation/);
     await driver.stopInvocation(invocation, "terminal");
     const events = [];
     for await (const event of invocation) events.push(event);

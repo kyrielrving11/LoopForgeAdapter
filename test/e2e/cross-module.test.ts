@@ -294,6 +294,11 @@ test("a short Dream refreshes the host without exposing a marked note until requ
       revisit: [{ op: "mark", id: "refund" }],
     } });
     const receipt = JSON.parse(result.result.content![0]!.text!);
+    assert.equal(result.kind, "deliver");
+    const exposed = bridgeResultForAgent(result)!.content![0]!.text!;
+    const dreamEvent = events.find(e => e.type === "tool_result" && e.tool === "loopforge_dream");
+    assert.equal(dreamEvent?.textUtf8Bytes, Buffer.byteLength(exposed));
+    assert.ok(Buffer.byteLength(exposed) < Buffer.byteLength(result.result.content![0]!.text!));
     assert.equal(receipt.dream.delivery, "effect");
     assert.equal(receipt.dream.memory.changed[0].revisit, "marked");
     assert.doesNotMatch(JSON.stringify(result.result), /First refund/);
@@ -318,6 +323,7 @@ test("a short Dream refreshes the host without exposing a marked note until requ
     const submit = await act("next", { evaluation: { decision: "continue", output_summary: "Verify the opening balance",
       next_context: "fresh_invocation", memory_patch: {} } });
     assert.equal(submit.kind, "handoff");
+    assert.equal(events.find(e => e.type === "tool_result" && e.tool === "loopforge_next")?.textUtf8Bytes, 0);
     assert.match(host.starts.at(-1)!.prompt, /1 marked for review/);
     assert.doesNotMatch(host.starts.at(-1)!.prompt, /First refund/);
     assert.match(host.starts.at(-1)!.prompt, /Verify the opening balance/);

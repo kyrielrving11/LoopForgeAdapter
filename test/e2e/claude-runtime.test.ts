@@ -330,7 +330,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       assert.ok(!request.context.includes("EXTERNAL_CALL_1"));
       assert.ok(!request.context.includes("FOREGROUND_CHILD_DONE_624"));
       assert.ok(!request.context.includes("FOREGROUND_CHILD_PROBE_624"));
-      assert.ok(request.context.includes("current_prompt_and_live_mcp_schema"), "fixed host context must be present");
+      assert.ok(request.context.includes("current prompt and live MCP schema"), "fixed host context must be present");
       assert.ok(!request.context.includes("NEW_HANDLE_928"), "submission handles must stay out of model context");
     }
     assert.ok(requests.some((request) => request.context.includes(firstMarker) && request.context.includes(retryMarker)));
