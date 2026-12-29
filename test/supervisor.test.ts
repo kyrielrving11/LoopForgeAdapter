@@ -54,7 +54,7 @@ class FakeHost implements HostDriver {
     this.stops.push({ invocation, reason });
     this.onStop?.();
   }
-  setCompactReader(invocation: InvocationHandle, read: CompactReader): void {
+  bindWork(invocation: InvocationHandle, read: CompactReader): void {
     this.compactReaders.push({ invocation, read });
   }
 }

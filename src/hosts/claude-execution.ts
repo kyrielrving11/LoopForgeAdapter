@@ -127,6 +127,14 @@ export class ClaudeExecutionBoundary {
     }
   }
 
+  /** A previous PreToolUse may still be travelling through the relay.
+   * Drop its write permission, keeping execution accounting until PostToolUse. */
+  invalidatePendingDreams(): void {
+    for (const [token, id] of this.admissions) {
+      if (this.tools.get(id)?.name === `mcp__${this.bridgeName}__loopforge_dream`) this.admissions.delete(token);
+    }
+  }
+
   begin(name: string, admission: string | undefined): () => void {
     const id = admission ? this.admissions.get(admission) : undefined;
     const execution = id ? this.tools.get(id) : undefined;

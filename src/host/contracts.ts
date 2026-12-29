@@ -89,8 +89,8 @@ export interface HostDriver {
   stopInvocation(handle: InvocationHandle, reason: InvocationStopReason): Promise<void>;
   /** Validate one-use execution ownership before forwarding; release on reply. */
   beginToolCall?(handle: InvocationHandle, name: string, admission?: string): () => void;
-  /** Bind recovery to the current invocation and held version. */
-  setCompactReader?(handle: InvocationHandle, read: CompactReader): void;
+  /** Rotate pending write admissions and bind recovery to this held version. */
+  bindWork?(handle: InvocationHandle, read: CompactReader): void;
   /** Retire the old context and confirm the replacement session and input. */
   replaceInvocation?(handle: InvocationHandle, input: InvocationInput): Promise<InvocationHandle>;
 }

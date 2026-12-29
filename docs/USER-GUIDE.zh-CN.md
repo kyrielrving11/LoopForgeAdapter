@@ -164,7 +164,7 @@ Dream 写入成功时默认返回简短回执和新句柄。`no_effect` 保留�
 确认 `pausedAtSuccessor` 才可交给下一位执行者。普通续轮和回滚
 保持独立。模型可通过 `loopforge_status(view="help")` 按需查询参数用法。
 
-工作时用 `loopforge_status` 查资料，`loopforge_next` 交轮，`loopforge_dream` 保存轮内记忆，`loopforge_checkpoint` 保存工作区。查询时间线用 `view="history", select="timeline"`。记忆没有变化时，评估可省略 `memory_patch`。独立 MCP 保留 `audit`、`explain` 两个诊断视图。
+工作时用 `loopforge_status` 查资料，`loopforge_next` 交轮，`loopforge_dream` 保存轮内记忆（只传 `memory_patch` 和可选的 `delivery`，宿主绑定调用获准时的版本，排队期间版本变化会拒绝写入），`loopforge_checkpoint` 保存工作区。查询时间线用 `view="history", select="timeline"`。记忆没有变化时，评估可省略 `memory_patch`。独立 MCP 保留 `audit`、`explain` 两个诊断视图。
 
 ## 4. 暂停和恢复
 

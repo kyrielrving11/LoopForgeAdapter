@@ -44,7 +44,7 @@ function setup(onAudit?: (event: Record<string, unknown>) => void, operatorAvail
     return page.items;
   };
   const act = async (name: string, args = {}) =>
-    supervisor.handleAgentToolCall("loopforge_" + name, { submissionHandle: await live(core, loopId), ...args });
+    supervisor.handleAgentToolCall("loopforge_" + name, name === "dream" ? args : { submissionHandle: await live(core, loopId), ...args });
   const dream = async (memory_patch: object) => {
     const result = await act("dream", { delivery: "effect", memory_patch });
     const receipt = JSON.parse(result.result.content![0]!.text!);
@@ -221,6 +221,30 @@ test("a scheduler failure parks a confirmed successor without reporting successf
       rmSync(path.dirname(project), { recursive: true, force: true });
     }
   }
+});
+
+test("hosted Dream binds once, refuses injected handles and never rebases queued writes", options, async () => {
+  const { supervisor, core, loopId, read, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Keep one note" });
+    const definition = (await core.listTools()).find(t => t.name === "loopforge_dream")!;
+    assert.deepEqual(Object.keys((definition.inputSchema as { properties: object }).properties).sort(), ["delivery", "memory_patch"]);
+    const before = await live(core, loopId);
+    const note = (text: string) => ({ memory_patch: { upsert: [{ id: "note", text }] } });
+    await assert.rejects(supervisor.handleAgentToolCall("loopforge_dream", {
+      ...note("injected"), submissionHandle: before,
+    }), /Omit submissionHandle/);
+    assert.deepEqual(await live(core, loopId), before);
+    const first = note("first");
+    const one = supervisor.handleAgentToolCall("loopforge_dream", first);
+    first.memory_patch.upsert[0]!.text = "mutated";
+    const two = supervisor.handleAgentToolCall("loopforge_dream", note("late"));
+    const [accepted] = await Promise.all([one, assert.rejects(two, /Held work changed/)]);
+    assert.equal(JSON.parse(accepted.result.content![0]!.text!).dream.applied, true);
+    const saved = JSON.stringify(await read("memory", { memoryIds: ["note"] }));
+    assert.match(saved, /first/);
+    assert.doesNotMatch(saved, /injected|mutated|"late"/);
+  } finally { await close(); }
 });
 
 test("a short Dream refreshes the host without exposing a marked note until requested", options, async () => {

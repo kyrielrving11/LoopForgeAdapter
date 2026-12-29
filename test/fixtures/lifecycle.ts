@@ -134,7 +134,7 @@ export class ControlledHost extends ScriptedHost {
     await input.onDelivered(next);
     return next;
   }
-  setCompactReader(_: InvocationHandle, read: import("../../src/host/contracts.js").CompactReader) {
+  bindWork(_: InvocationHandle, read: import("../../src/host/contracts.js").CompactReader) {
     this.compact = read;
   }
 }

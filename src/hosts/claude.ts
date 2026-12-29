@@ -283,9 +283,9 @@ export class ClaudeCodeDriver implements HostDriver {
     return this.runtime.beginToolCall(name, admission);
   }
 
-  setCompactReader(handle: InvocationHandle, read: CompactReader): void {
+  bindWork(handle: InvocationHandle, read: CompactReader): void {
     if (!this.runtime?.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
-    this.runtime.setCompactReader(handle, read);
+    this.runtime.bindWork(handle, read);
   }
 
   async stopInvocation(handle: InvocationHandle, reason: InvocationStopReason): Promise<void> {

@@ -180,14 +180,21 @@ export class LoopForgeSupervisor {
 
   async handleAgentToolCall(name: string, args: Record<string, unknown>, admission?: string): Promise<AgentToolResult> {
     const invocationId = this.active?.invocationId;
+    const dream = name === "loopforge_dream" ? this.handoff?.held : undefined;
+    const input = structuredClone(args);
     return this.runExclusive(async () => {
       const current = this.active;
       if (!current || current.invocationId !== invocationId) throw new Error("Agent invocation is inactive or stale");
       const release = this.host.beginToolCall?.(current, name, admission);
       try {
-        const run = () => this.dispatchAgentTool(current, name, args);
+        // Bind before queueing. Never upgrade a delayed call to a newer version.
+        if (dream && Object.hasOwn(input, "submissionHandle"))
+          throw new Error("Hosted Dream takes memory_patch and optional delivery. Omit submissionHandle.");
+        if (dream && this.handoff?.held !== dream)
+          throw new Error("Held work changed. Review loopforge_status(view=current) before a new Dream.");
+        const run = () => this.dispatchAgentTool(current, name, dream ? { ...input, submissionHandle: dream } : input);
         return this.toolObserver
-          ? await this.toolObserver.observe("agent", this.sessionHash(current.sessionId), name, args, run, value => value.result)
+          ? await this.toolObserver.observe("agent", this.sessionHash(current.sessionId), name, input, run, value => value.result)
           : await run();
       } finally { release?.(); }
     });
@@ -297,7 +304,7 @@ export class LoopForgeSupervisor {
         claudeResumeRequested: this.resumeSessionId !== undefined,
       });
       if (this.capabilities?.controlledHandoff) {
-        if (!this.loopforge.enableHosting || !this.loopforge.hostRequest || !this.host.setCompactReader)
+        if (!this.loopforge.enableHosting || !this.loopforge.hostRequest || !this.host.bindWork)
           throw new Error("Controlled delivery requires host control and compact recovery");
         await this.loopforge.enableHosting();
         if (tool === "loopforge_resume") {
@@ -443,7 +450,7 @@ export class LoopForgeSupervisor {
     owner?.track(version);
     const expected = owner?.held ?? version;
     const loopId = owner?.loopId ?? this.activeLoopId;
-    this.host.setCompactReader?.(invocation, () => this.runExclusive(async () => {
+    this.host.bindWork?.(invocation, () => this.runExclusive(async () => {
       if (invocation !== this.active || this.handoff !== owner || (owner && owner.held !== expected) ||
           !loopId || loopId !== this.activeLoopId || !isHandle(expected) || expected.sessionId !== this.activeSessionId)
         throw new Error("Compact from an inactive invocation");

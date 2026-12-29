@@ -107,6 +107,21 @@ test("a foreground Agent call remains in flight after its child's stop hook", ()
   boundary.begin("loopforge_next", token)();
 });
 
+test("a work change revokes an in-flight Dream permission without losing its outstanding execution", () => {
+  const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
+  const tool = "mcp__loopforge-adapter__loopforge_dream";
+  const old = admission(boundary.preTool(event("PreToolUse", "old", tool)));
+  boundary.invalidatePendingDreams();
+  assert.throws(() => boundary.begin("loopforge_dream", old), /admission/);
+  assert.deepEqual(boundary.pendingToolIds(""), ["old"]);
+  boundary.observe(event("PostToolUseFailure", "old", tool));
+  assert.deepEqual(boundary.pendingToolIds(""), []);
+  const next = admission(boundary.preTool(event("PreToolUse", "new", tool)));
+  boundary.begin("loopforge_dream", next)();
+  boundary.observe(event("PostToolUse", "new", tool));
+  assert.equal(boundary.canReplace(), true);
+});
+
 test("execution admissions are one-use, tool-bound and absent in a new native session", () => {
   const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
   const token = admission(boundary.preTool(event("PreToolUse", "submit", submit)));

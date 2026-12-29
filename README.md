@@ -68,7 +68,7 @@ assert that `loopforge-adapter` is published on npm.
 ## Work tools
 
 Claude uses `loopforge_status` for reads, `loopforge_next` to submit,
-`loopforge_dream` to save memory in the open round and `loopforge_checkpoint`
+`loopforge_dream` with `memory_patch` and optional `delivery` to save memory in the open round and `loopforge_checkpoint`
 to save the workspace. With no memory changes, an evaluation can omit
 `memory_patch`. Use `view="history"` for reports and add `select="timeline"` for rollbacks.
 
