@@ -11,12 +11,11 @@ import { LoopForgeSupervisor, type SupervisorAuditEvent } from "../../src/superv
 
 const cli = process.env.LOOPFORGE_CLI;
 const rounds = process.env.CLAUDE_CONTINUITY_STRESS === "1" ? 8 : 2;
-const requests = (rounds - 1) * 4 + 2;
+const requests = (rounds - 1) * 3 + 2;
 const enabled = process.env.CLAUDE_RUNTIME_E2E === "1" && cli && existsSync(cli);
 
-// Real CLI, PTY, bridge, MCP and Vault. Only the provider is scripted. Require
-// the handles to reach the model via tool results, never via supervisor state.
-for (const reuseProcess of [false, true]) test(`Claude receives a fresh successor after Dream and a stale refusal (${reuseProcess ? "clear" : "restart"})`,
+// Real CLI, PTY, bridge, MCP and Vault. Only the provider is scripted.
+for (const reuseProcess of [false, true]) test(`Claude receives a fresh successor after Dream without copying work identity (${reuseProcess ? "clear" : "restart"})`,
   { skip: !enabled, timeout: rounds * 45000 }, async () => {
     const { root, cleanup } = nativeWorkspace("held-native-");
     const workspace = path.join(root, "workspace");
@@ -28,7 +27,6 @@ for (const reuseProcess of [false, true]) test(`Claude receives a fresh successo
     const tools = ["status", "dream", "next"].map(name => `mcp__loopforge-adapter__loopforge_${name}`);
     let step = 0, starts = 0;
     const audit: SupervisorAuditEvent[] = [];
-    let original: Record<string, string> | undefined;
     let failure: unknown;
     const relay = await startAnthropicProbe({ maximumRequests: requests * 3, inspect() {}, measured() {},
       localReply(input) {
@@ -36,8 +34,8 @@ for (const reuseProcess of [false, true]) test(`Claude receives a fresh successo
           const messages = JSON.stringify(input.messages);
           // Some CLI versions request a title in parallel with the actual turn.
           if (!input.tools?.length && messages.includes("Write the title")) return { text: "LoopForge" };
-          const round = Math.floor(step / 4) + 1;
-          const phase = step++ % 4;
+          const round = Math.floor(step / 3) + 1;
+          const phase = step++ % 3;
           if (phase === 0) {
             assert.ok(messages.includes("Initial delivery contains prompt text only"));
             assert.ok(!messages.includes("transactionId") && !messages.includes("local_tool_"));
@@ -49,34 +47,14 @@ for (const reuseProcess of [false, true]) test(`Claude receives a fresh successo
             assert.ok(input.tools?.some(t => t.name === name), `missing ${name}`);
             return { name, input: args };
           };
-          const current = () => {
-            const text = messages.replaceAll('\\"', '"');
-            const match = [...text.matchAll(/"submissionHandle"\s*:\s*(\{[^{}]+\})/g)].at(-1);
-            assert.ok(match, `no visible submission handle at request ${step}`);
-            return JSON.parse(match[1]!) as Record<string, string>;
-          };
-          const submit = (submissionHandle: unknown) => tool(2, { submissionHandle, evaluation: {
-            decision: "continue", next_context: "fresh_invocation", memory_patch: {},
-          } });
-          if (phase === 0) return tool(0, { loopId, view: "handle" });
-          if (round === rounds) return tool(2, { submissionHandle: current(), evaluation: {
-            decision: "complete", memory_patch: {},
-          } });
+          if (phase === 0) return tool(0, { view: "current" });
+          if (round === rounds) return tool(2, { evaluation: { decision: "complete" } });
           const revision = `SAMPLE_REVISION_${round}_END`;
-          if (phase === 1) {
-            original = current();
-            return tool(1, { delivery: "full",
-              memory_patch: { upsert: [{ id: "sample", text: revision }], display: [{ id: "sample", expanded: true }] } });
-          }
-          assert.ok(messages.includes(original!.transactionId!));
-          assert.ok(messages.includes(revision));
-          assert.notEqual(current().transactionId, original!.transactionId);
-          if (phase === 3) {
-            assert.match(messages, /submission_handle_mismatch/);
-            assert.equal(messages.split(revision).length, 3, "one Dream input and one full refresh");
-            assert.equal(messages.split("## New conversation").length, 2, "one opening per invocation");
-          }
-          return submit(phase === 2 ? original : current());
+          if (phase === 1) return tool(1, { delivery: "full",
+            memory_patch: { upsert: [{ id: "sample", text: revision }], display: [{ id: "sample", expanded: true }] } });
+          assert.equal(messages.split(revision).length, 3, "one Dream input and one full refresh");
+          assert.equal(messages.split("## New conversation").length, 2, "one opening per invocation");
+          return tool(2, { evaluation: { decision: "continue", next_context: "fresh_invocation" } });
         } catch (error) { failure = error; throw error; }
       },
     });
@@ -109,7 +87,7 @@ for (const reuseProcess of [false, true]) test(`Claude receives a fresh successo
       assert.deepEqual(audit.filter(e => e.type === "handoff_result").map(e => [e.cause, e.sessionChanged]),
         Array.from({ length: rounds - 1 }, () => ["successor", true]));
       assert.deepEqual(audit.filter(e => e.type === "next_result").map(e => [e.route, e.sessionChanged]),
-        [...Array.from({ length: rounds - 1 }, () => [["deliver", false], ["handoff", true]]).flat(),
+        [...Array.from({ length: rounds - 1 }, () => ["handoff", true]),
           ["terminal", undefined]]);
     } catch (error) { throw failure ?? error; }
     finally {

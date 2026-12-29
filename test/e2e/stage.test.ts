@@ -59,7 +59,7 @@ test("a structured first request is atomic, and later scope changes preserve unc
           const full = await core.callTool("loopforge_status", { loopId, view: "current", select: "restore" });
           for (const text of [rule, "Unscoped attribution ban.", second]) assert.ok(JSON.stringify(full).includes(text));
         }
-        const commit = await run.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
+        const commit = await run.handleAgentToolCall("loopforge_next", {
           evaluation: { decision: index === 1 ? "continue" : "complete", memory_patch: {},
             ...(index === 1 && { next_context: "fresh_invocation" }) } });
         assert.equal(commit.kind, index === 1 ? "paused" : "terminal");
@@ -79,8 +79,7 @@ test("an explicit answer channel allows a host to retire on an assistance pause 
     const event = { type: "turn_waiting", reason: "response_completed" } as const;
     invocation.isCurrentTurnEnd = candidate => candidate === event;
     assert.equal(await run.pause({ invocation, event }), undefined);
-    const submissionHandle = await live(core, loopId);
-    await run.handleAgentToolCall("loopforge_operator_assist", { submissionHandle, operation: "request",
+    await run.handleAgentToolCall("loopforge_operator_assist", { operation: "request",
       question: "Which fixture?", blocker: "The approved fixture is unknown." });
     assert.equal(run.awaitingOperator, true);
     assert.equal(await run.pause({ invocation, event: { ...event } }), undefined);
@@ -127,7 +126,7 @@ test("a stage requires its own sole request and only an exact held delivery can 
       const directory = await core.callTool("loopforge_status", { loopId, view: "inputs", select: "directory" });
       assert.deepEqual(JSON.parse(directory.content![0]!.text!).items.map((i: { requestId: string }) => i.requestId),
         ["first", "second"].slice(0, index));
-      const result = await run.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
+      const result = await run.handleAgentToolCall("loopforge_next", {
         evaluation: { decision: index === 1 ? "continue" : "complete", memory_patch: {},
           ...(index === 1 && { next_context: "fresh_invocation" }) } });
       assert.equal(result.kind, index === 1 ? "paused" : "terminal");
@@ -166,7 +165,7 @@ test("five cold project requests share one loop with distinct hosts and exactly 
         ids.add(h.sessionId);
         assert.ok(host.starts[0]!.prompt.includes(original), "new instruction not delivered");
         const submissionHandle = await live(core, loopId);
-        const submit = (evaluation: object) => run.handleAgentToolCall("loopforge_next", { submissionHandle, evaluation });
+        const submit = (evaluation: object) => run.handleAgentToolCall("loopforge_next", { evaluation });
         if (index === 1 || index === 5) {
           const env = host.starts[0]!.bridge!.env;
           const bridge = new BridgeControlClient({ address: env.LOOPFORGE_ADAPTER_CONTROL_ENDPOINT!,
@@ -187,7 +186,7 @@ test("five cold project requests share one loop with distinct hosts and exactly 
         }
         if (index < 5) {
           assert.equal((await submit({ decision: "complete", memory_patch: {} })).result.isError, true);
-          const relay = await run.handleAgentToolCall("loopforge_next", { submissionHandle,
+          const relay = await run.handleAgentToolCall("loopforge_next", {
             currentUserInstruction: "Invent the next assignment.",
             evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
           assert.equal(relay.result.isError, true);
@@ -196,7 +195,7 @@ test("five cold project requests share one loop with distinct hosts and exactly 
         }
         if (index > 1) {
           const read = await run.handleAgentToolCall("loopforge_status", {
-            loopId, view: "memory", section: "all" });
+            view: "memory", section: "all" });
           assert.ok(JSON.stringify(read.result.content).includes(marker), "committed memory missing");
         }
         const commit = await submit({ decision: index < 5 ? "continue" : "complete",

@@ -487,7 +487,7 @@ test("controlled fresh successor and L1 continuation, compact reads, stale peer 
     assert.deepEqual(await live(core, loopId), first);
     const previous = (await request({ action: "inspect", loopId })).control as Record<string, unknown>;
     drop = true;
-    const restart = await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: first,
+    const restart = await supervisor.handleAgentToolCall("loopforge_next", {
       evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
     assert.equal(restart.kind, "handoff");
     assert.equal(host.starts[1]!.metadata.contextReason, "agent_requested");
@@ -507,7 +507,7 @@ test("controlled fresh successor and L1 continuation, compact reads, stale peer 
           { sessionId: second.sessionId } : { submissionHandle: second }), /Inactive host/);
       }
     } finally { stale.generation = generation; stale.instanceId = instanceId; }
-    const submit = await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: second,
+    const submit = await supervisor.handleAgentToolCall("loopforge_next", {
       evaluation: { decision: "continue", next_context: "same_invocation", output_summary: "Incomplete analysis.", memory_patch: {} } });
     assert.equal(submit.kind, "deliver");
     const current = await host.compact!();
@@ -546,7 +546,7 @@ test("trusted input order, duplicate and revision during successor handoff",
         relation: { kind: "replace", target: input("Q20").sourceKey, range: { whole: true } } }, 9);
     };
     await assert.rejects(supervisor.handleAgentToolCall("loopforge_next",
-      { submissionHandle: await live(core, loopId), evaluation: {
+      { evaluation: {
         decision: "continue", next_context: "fresh_invocation", memory_patch: {} } }), /Superseded/);
     await correction;
     assert.equal(host.starts.length, 3);
@@ -568,7 +568,7 @@ test("controlled cold recovery persists generation and original reason across di
   const second = new LoopForgeSupervisor({ host, loopforge: next, workspace: project });
   try {
     await first.start({ loopId, task: "Keep the working draft." });
-    await first.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
+    await first.handleAgentToolCall("loopforge_next", {
       evaluation: { decision: "continue", next_context: "same_invocation", memory_patch: {} } });
     await first.pause();
     await core.close();

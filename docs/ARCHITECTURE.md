@@ -153,9 +153,9 @@ projection used by `view="current"`. A queued input or changed invocation
 blocks delivery. No public pages, cached prompt or source bodies enter
 the hook. The model can still request `view="current", select="restore"`.
 
-The hosted Dream schema takes `memory_patch` and optional `delivery`.
+The host binds the active loop on reads and the pending question on answers.
 The supervisor pins the held version before queueing, rejects supplied
-handles and invalidates delayed admissions when work changes. The core
+identities and invalidates delayed write admissions when work changes. The core
 still checks the exact handle. A short applied receipt rotates the reader.
 A refused or uncertain request is never replayed automatically.
 
@@ -179,7 +179,7 @@ never activates the retired executor or submits a round.
 
 ## Controlled handoff
 
-The supervisor starts a private stdio peer and negotiates `host_control_v2`.
+The supervisor starts a private stdio peer and negotiates `host_control_v3`.
 Other revisions are rejected before starting Claude.
 The control credential, generation and execution identity travel outside
 model tool arguments. A committed fresh successor or a verified recovery can replace a conversation. The supervisor freezes execution and checks the

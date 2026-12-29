@@ -111,8 +111,9 @@ loopforge-adapter start --workspace "C:\work\my-project" --loopforge-cli "C:\wor
 Claude and LoopForge MCP share the existing workspace across context changes.
 The agent reads the current prompt and uses the live MCP tool schemas for
 field meanings when submitting its evaluation. The adapter manages startup
-and resume. Initial prompt delivery omits the submission handle. To retrieve
-it, call `loopforge_status` with `view="handle"` and the prompt's `loopId`.
+and resume. It binds reads to the current loop and writes to the work version
+at admission. Save a checkpoint with `{}`. Answer the pending question with
+`operation="respond"` and `response` only.
 
 Record the printed `LoopForge loop: <id>`. Ctrl+C requests host shutdown and a
 LoopForge pause. Check the returned pause result before resuming in the
@@ -267,11 +268,11 @@ inside the same PTY. A full Dream, an operator answer or an instruction-only
 `next` can retain the original L2 label. The adapter verifies the operation
 and the held round, then refreshes the current prompt in place. An identical
 answer to an already answered request only acknowledges the request.
-After `submission_handle_mismatch`, inspect `view="current"` and `view="handle"`
+After `submission_handle_mismatch`, inspect `view="current"` for changed inputs
 before deciding whether the intended action still applies.
 
 Hosted Dream takes `memory_patch` and optional `delivery`. The host binds the
-held version at admission and refuses a queued Dream if that version changes.
+held version at admission and refuses a queued write if that version changes.
 An applied MCP Dream defaults to a short receipt and new handle.
 A `no_effect` result keeps the same handle without a prompt or delivery mode.
 Use `delivery="full"` for an explicit refresh. Inspect the actual result because the core

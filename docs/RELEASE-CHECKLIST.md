@@ -51,7 +51,7 @@ Check startup and compaction separately.
 - At startup, resume and replacement, the `SessionStart` note excludes handles,
   IDs, guidance, round facts and changing boundary labels. The supervisor keeps
   the structured metadata needed for routing.
-- Check that hosted Dream omits the handle and rejects an injected or stale write.
+- Check that all hosted writes omit internal identity and rejects an injected or stale write.
 - On compact, verify one private read and no public pages. Require a live owner,
   a matching version and a notice without task or memory bodies. Repeat after
   a Dream or withdrawal. Block if an input arrives during the read.

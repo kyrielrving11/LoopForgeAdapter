@@ -44,7 +44,7 @@ function setup(onAudit?: (event: Record<string, unknown>) => void, operatorAvail
     return page.items;
   };
   const act = async (name: string, args = {}) =>
-    supervisor.handleAgentToolCall("loopforge_" + name, name === "dream" ? args : { submissionHandle: await live(core, loopId), ...args });
+    supervisor.handleAgentToolCall("loopforge_" + name, args);
   const dream = async (memory_patch: object) => {
     const result = await act("dream", { delivery: "effect", memory_patch });
     const receipt = JSON.parse(result.result.content![0]!.text!);
@@ -120,7 +120,7 @@ test("a trusted opening and later revisions leave round length and conversation 
     const prior = await live(core, loopId);
     await assert.rejects(act("operator_assist", { operation: "request", question: "Wait?", blocker: "No channel." }), /unavailable/);
     for (const view of ["audit", "explain"])
-      await assert.rejects(supervisor.handleAgentToolCall("loopforge_status", { view, loopId }), /standalone LoopForge/);
+      await assert.rejects(supervisor.handleAgentToolCall("loopforge_status", { view }), /standalone LoopForge/);
     const help = await supervisor.handleAgentToolCall("loopforge_status", { view: "help", topic: "memory" });
     assert.match(JSON.stringify(help.result.content), /section=changes and sourceRef/);
     assert.doesNotMatch(JSON.stringify(help.result.content), /watch/);
@@ -166,7 +166,6 @@ test("only a matching committed receipt can authorize a scheduler or a successor
   try {
     await supervisor.start({ loopId, task: "Review the publication." });
     const advance = async () => supervisor.handleAgentToolCall("loopforge_next", {
-      submissionHandle: await live(core, loopId),
       evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
     assert.equal((await advance()).kind, "handoff");
     assert.deepEqual(requested, [2]);
@@ -203,7 +202,7 @@ test("a scheduler failure parks a confirmed successor without reporting successf
     pauseBeforeSuccessor() { throw new Error("Scheduler unavailable"); } });
   try {
     await supervisor.start({ loopId, task: "Review the introduction." });
-    await assert.rejects(supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: await live(core, loopId),
+    await assert.rejects(supervisor.handleAgentToolCall("loopforge_next", {
       evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } }),
       /Scheduler unavailable/);
     assert.equal(supervisor.pausedAtSuccessor, false);
@@ -235,11 +234,19 @@ test("hosted Dream binds once, refuses injected handles and never rebases queued
       ...note("injected"), submissionHandle: before,
     }), /Omit submissionHandle/);
     assert.deepEqual(await live(core, loopId), before);
+    await assert.rejects(supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "current" }), /Omit loopId/);
+    const current = await supervisor.handleAgentToolCall("loopforge_status", { view: "current" });
+    assert.equal(current.kind, "deliver");
+    for (const name of ["loopforge_next", "loopforge_checkpoint"]) {
+      await assert.rejects(supervisor.handleAgentToolCall(name, { submissionHandle: before }), /Omit submissionHandle/);
+    }
     const first = note("first");
     const one = supervisor.handleAgentToolCall("loopforge_dream", first);
     first.memory_patch.upsert[0]!.text = "mutated";
     const two = supervisor.handleAgentToolCall("loopforge_dream", note("late"));
-    const [accepted] = await Promise.all([one, assert.rejects(two, /Held work changed/)]);
+    const submit = supervisor.handleAgentToolCall("loopforge_next", { evaluation: { decision: "complete" } });
+    const save = supervisor.handleAgentToolCall("loopforge_checkpoint", {});
+    const [accepted] = await Promise.all([one, ...[two, submit, save].map(p => assert.rejects(p, /Held work changed/))]);
     assert.equal(JSON.parse(accepted.result.content![0]!.text!).dream.applied, true);
     const saved = JSON.stringify(await read("memory", { memoryIds: ["note"] }));
     assert.match(saved, /first/);
@@ -274,7 +281,7 @@ test("a short Dream refreshes the host without exposing a marked note until requ
     assert.match(notice, /section=revisit/);
     assert.doesNotMatch(notice, /Cutoff|First refund|monthly totals/);
     for (const query of [{ view: "memory", section: "revisit" }, { view: "current", select: "draft" }]) {
-      const status = await supervisor.handleAgentToolCall("loopforge_status", { loopId, ...query });
+      const status = await supervisor.handleAgentToolCall("loopforge_status", { ...query });
       const items = JSON.parse(status.result.content![0]!.text!).items;
       assert.match(JSON.stringify(items), /Cutoff/);
       assert.doesNotMatch(JSON.stringify(items), /First refund/);
@@ -286,9 +293,9 @@ test("a short Dream refreshes the host without exposing a marked note until requ
     assert.match(host.starts.at(-1)!.prompt, /1 marked for review/);
     assert.doesNotMatch(host.starts.at(-1)!.prompt, /First refund/);
     assert.match(host.starts.at(-1)!.prompt, /Verify the opening balance/);
-    const handoff = await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "current", select: "handoff" });
+    const handoff = await supervisor.handleAgentToolCall("loopforge_status", { view: "current", select: "handoff" });
     assert.equal(JSON.parse(handoff.result.content![0]!.text!).items[0].handoff.report, "Verify the opening balance");
-    const read = await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory", memoryIds: ["refund"] });
+    const read = await supervisor.handleAgentToolCall("loopforge_status", { view: "memory", memoryIds: ["refund"] });
     assert.ok(JSON.stringify(read.result).includes(secret));
     assert.ok(events.some(e => e.select === "draft"));
     assert.ok(events.some(e => e.section === "revisit"));
@@ -306,7 +313,7 @@ test("independent reads, compaction and committed successors remain distinguisha
     const notice = await host.compact!();
     assert.doesNotMatch(notice, /Private research input|internal-note/);
     assert.match(notice, /1 entry.*select=draft/);
-    await supervisor.handleAgentToolCall("loopforge_status", { loopId, view: "memory" });
+    await supervisor.handleAgentToolCall("loopforge_status", { view: "memory" });
     assert.equal(await host.compact!(), notice);
     await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
     assert.equal(await supervisor.pause({ invocation: first, event: { type: "turn_ended", reason: "response_completed" } }), undefined);
@@ -544,7 +551,7 @@ test("a saved operator wait survives retirement and accepts one matching answer 
     assert.deepEqual(launch.metadata.submissionHandle, await live(reconnect, loopId));
     await assert.rejects(next.handleAgentToolCall("loopforge_operator_assist", {}), /unavailable/);
     const result = await next.handleAgentToolCall("loopforge_next", {
-      submissionHandle: launch.metadata.submissionHandle, evaluation: { decision: "complete" },
+      evaluation: { decision: "complete" },
     });
     assert.equal(result.kind, "terminal");
     assert.equal(terminal, 1);
@@ -561,11 +568,11 @@ for (const withdrawFirst of [true, false]) test(
     try {
       await supervisor.start({ loopId, task: "Test the selected environment." });
       await supervisor.receiveRequest(order, 1);
-      const handle = await live(core, loopId);
       const question = await act("operator_assist", { operation: "request",
         question: "Which fixture?", blocker: "Need test environment." });
       const { requestId } = JSON.parse(question.result.content![0]!.text!);
       assert.ok(requestId);
+      await assert.rejects(act("operator_assist", { operation: "respond", requestId, response: "FAKE" }), /Omit requestId/);
       if (withdrawFirst) {
         const queued = await supervisor.receiveRequest(withdrawal, 2);
         assert.equal(queued.disposition, "awaiting_answer");
@@ -575,7 +582,7 @@ for (const withdrawFirst of [true, false]) test(
         assert.equal(host.stops.length, 0);
       }
       const answer = await supervisor.handleAgentToolCall("loopforge_operator_assist",
-        { operation: "respond", requestId, response: "FIXTURE_B", submissionHandle: handle });
+        { operation: "respond", response: "FIXTURE_B" });
       const classification = classifyLoopForgeNextResult(answer.result);
       assert.equal(classification.kind, "prompt");
       if (withdrawFirst) {
@@ -774,18 +781,17 @@ test("B6 a new request stays in place until a committed fresh successor", option
 });
 
 test("B6 a conflicting held revision cannot release the pre-revision assistance reply", options, async () => {
-  const { supervisor, core, act, loopId, close } = setup(undefined, true);
+  const { supervisor, act, loopId, close } = setup(undefined, true);
   try {
     await supervisor.start({ loopId, task: "Wait for a fixture." });
     await supervisor.receiveRequest(order, 1);
-    const handle = await live(core, loopId);
     const question = await act("operator_assist", { operation: "request",
       question: "Which fixture?", blocker: "Need test environment." });
-    const { requestId } = JSON.parse(question.result.content![0]!.text!);
+    assert.equal(JSON.parse(question.result.content![0]!.text!).ok, true);
     const held = await supervisor.receiveRequest({ ...withdrawal, sourceKey: order.sourceKey }, 2);
     assert.equal(held.disposition, "awaiting_answer");
     await assert.rejects(supervisor.handleAgentToolCall("loopforge_operator_assist",
-      { operation: "respond", requestId, response: "FIXTURE_B", submissionHandle: handle }),
+      { operation: "respond", response: "FIXTURE_B" }),
       /Trusted input not received|conflict/i);
     assert.equal(supervisor.activeInvocation, undefined);
   } finally { await close(); }

@@ -37,7 +37,7 @@ export function stageContract(stage: Stage): string {
     `External request ${stage.index} of ${stage.count}. One work round covers this request.`,
     end ? 'This is the last request. Submit decision "complete" when finished.' :
       'There are later requests. When finished with this one, submit decision "continue" and next_context "fresh_invocation". The host will supply the next request separately.',
-    'Report an actual blocker as "blocked". Submit the current handle and evaluation. Omit currentUserInstruction and recovery in staged runs.',
+    'Report an actual blocker as "blocked". Submit the evaluation. Omit currentUserInstruction and recovery in staged runs.',
   ].join(" ");
 }
 
@@ -51,13 +51,13 @@ export function stageTool(stage: Stage, tool: McpToolDefinition): McpToolDefinit
     description: string; properties: Record<string, Record<string, unknown>>;
   };
   const fields = evaluation?.properties;
-  if (!fields?.decision || !fields.memory_patch || !fields.next_context || !schema.properties.submissionHandle)
+  if (!fields?.decision || !fields.memory_patch || !fields.next_context || schema.properties.submissionHandle)
     throw new Error("Missing staged submission schema");
   const end = stage.index === stage.count;
   copy.description = stageContract(stage);
   delete schema.properties.currentUserInstruction;
   delete schema.properties.recovery;
-  schema.required = ["submissionHandle", "evaluation"];
+  schema.required = ["evaluation"];
   evaluation.description = "Submit the decision. Omit memory_patch when unchanged.";
   fields.decision.enum = [end ? "complete" : "continue", "blocked"];
   fields.decision.description = "Use blocked with blocker only for a real obstacle.";

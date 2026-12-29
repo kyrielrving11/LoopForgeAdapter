@@ -71,7 +71,7 @@ test("only an active peer with negotiated continuation receives private evidence
       if (id === undefined) return;
       const result = method === "initialize"
         ? { capabilities: {experimental: {"loopforge/context": {
-            confirmation:process.argv[1] === "legacy" ? "host_control_v1" : "host_control_v2", continuation:process.argv[1]
+            confirmation:process.argv[1] === "legacy" ? "host_control_v2" : "host_control_v3", continuation:process.argv[1]
           }}} }
         : method === "loopforge/host"
         ? { control: { phase: params.action === "release" ? "released" : "active",
@@ -88,7 +88,7 @@ test("only an active peer with negotiated continuation receives private evidence
     };
     try {
       if (mode === "legacy") {
-        await assert.rejects(client.enableHosting(), /host control v2 required/);
+        await assert.rejects(client.enableHosting(), /host control v3 required/);
         continue;
       }
       if (mode !== "plain") await client.enableHosting();

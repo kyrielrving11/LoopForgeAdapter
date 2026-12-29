@@ -169,6 +169,22 @@ export class Handoff {
   takeInput(): void { this.queued--; }
   get hasQueuedInput(): boolean { return this.queued > 0; }
   get awaitingOperator(): boolean { return !!this.assistance; }
+  get question(): string | undefined { return this.assistance?.id; }
+
+  bind(name: string, input: Record<string, unknown>): Record<string, unknown> {
+    for (const key of ["submissionHandle", "sessionId", "loopId", "requestId"]) {
+      if (Object.hasOwn(input, key)) throw new Error(`Omit ${key}. The host binds this tool to current work.`);
+    }
+    if (name === "loopforge_status") {
+      if (input.view === "all" || input.view === "handle") throw new Error("Use standalone LoopForge for management views.");
+      return { ...input, loopId: this.loopId };
+    }
+    if (name === "loopforge_operator_assist" && input.operation === "respond") {
+      if (!this.question) throw new Error("No pending operator question for this work.");
+      return { ...input, submissionHandle: this.held, requestId: this.question };
+    }
+    return { ...input, submissionHandle: this.held };
+  }
 
   /** The core has no lease during an assistance pause. Keep exact edits
    * only in this trusted embedding until the matching answer is accepted. */

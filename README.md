@@ -66,7 +66,7 @@ command. This repository is prepared for source installation; it does not
 assert that `loopforge-adapter` is published on npm.
 
 Use matching LoopForge and adapter builds. The private connection requires
-`host_control_v2` for bound Dream and compact recovery. A mismatch stops
+`host_control_v3` for bound tools and compact recovery. A mismatch stops
 startup before Claude runs.
 
 ## Work tools

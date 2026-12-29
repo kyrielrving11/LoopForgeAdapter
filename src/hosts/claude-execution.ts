@@ -129,9 +129,9 @@ export class ClaudeExecutionBoundary {
 
   /** A previous PreToolUse may still be travelling through the relay.
    * Drop its write permission, keeping execution accounting until PostToolUse. */
-  invalidatePendingDreams(): void {
+  invalidatePendingWrites(): void {
     for (const [token, id] of this.admissions) {
-      if (this.tools.get(id)?.name === `mcp__${this.bridgeName}__loopforge_dream`) this.admissions.delete(token);
+      if (this.tools.get(id)?.name !== `mcp__${this.bridgeName}__loopforge_status`) this.admissions.delete(token);
     }
   }
 

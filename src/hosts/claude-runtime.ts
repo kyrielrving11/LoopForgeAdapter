@@ -145,7 +145,7 @@ export class ClaudeRuntime {
   bindWork(handle: InvocationHandle, read: CompactReader): void {
     if (!this.isCurrent(handle)) throw new Error("Claude invocation handle is inactive");
     if (typeof read !== "function") throw new Error("Compact recovery requires a live reader");
-    if (this.compactReader) this.execution?.invalidatePendingDreams();
+    if (this.compactReader) this.execution?.invalidatePendingWrites();
     this.compactReader = read;
   }
 

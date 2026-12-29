@@ -42,7 +42,7 @@ held version and consistent saved snapshot. An absent reader blocks
 the hook. Startup prompts cannot serve as a recovery response.
 The note tells Claude whether the previous transcript is available. On
 startup and clear, it also identifies the initial delivery as prompt text
-only. The opening and live MCP schema explain how to fetch the handle.
+only. The controlled host binds the work version at admission.
 The supervisor pins hosted Dream to the held version on admission. It keeps routing metadata
 private. Stable hook context prevents
 submission handles, session IDs, guidance and arbitrary extension fields from

@@ -180,19 +180,23 @@ export class LoopForgeSupervisor {
 
   async handleAgentToolCall(name: string, args: Record<string, unknown>, admission?: string): Promise<AgentToolResult> {
     const invocationId = this.active?.invocationId;
-    const dream = name === "loopforge_dream" ? this.handoff?.held : undefined;
+    const owner = this.handoff;
     const input = structuredClone(args);
+    // Capture identity before queueing. Neither a later answer nor a newer
+    // version may silently become the target of an earlier request.
+    const read = name === "loopforge_status";
+    const held = owner && !read ? owner.held : undefined;
+    const question = owner?.question;
     return this.runExclusive(async () => {
       const current = this.active;
-      if (!current || current.invocationId !== invocationId) throw new Error("Agent invocation is inactive or stale");
+      if (!current || current.invocationId !== invocationId || owner !== this.handoff)
+        throw new Error("Agent invocation is inactive or stale");
       const release = this.host.beginToolCall?.(current, name, admission);
       try {
-        // Bind before queueing. Never upgrade a delayed call to a newer version.
-        if (dream && Object.hasOwn(input, "submissionHandle"))
-          throw new Error("Hosted Dream takes memory_patch and optional delivery. Omit submissionHandle.");
-        if (dream && this.handoff?.held !== dream)
-          throw new Error("Held work changed. Review loopforge_status(view=current) before a new Dream.");
-        const run = () => this.dispatchAgentTool(current, name, dream ? { ...input, submissionHandle: dream } : input);
+        if (owner && held && (owner.held !== held || owner.question !== question))
+          throw new Error("Held work changed. Review loopforge_status(view=current) before a new call.");
+        const bound = owner ? owner.bind(name, input) : input;
+        const run = () => this.dispatchAgentTool(current, name, bound);
         return this.toolObserver
           ? await this.toolObserver.observe("agent", this.sessionHash(current.sessionId), name, input, run, value => value.result)
           : await run();
@@ -206,7 +210,7 @@ export class LoopForgeSupervisor {
       // The input may have arrived during the ownership check. Let it
       // advance the handle before dispatching a mutation to the core.
       if (this.handoff.hasQueuedInput && name !== "loopforge_status")
-        throw new Error("Pending input. Read current work and the live handle before retrying.");
+        throw new Error("Pending input. Review current work before retrying.");
     }
     const retained = this.handoff && name === "loopforge_next" ? current.takeRetainedPrompt?.() : undefined;
     const decision = await this.bridge.callAgentTool(name, args, retained);
@@ -220,8 +224,8 @@ export class LoopForgeSupervisor {
         await this.retire(current, "adapter_error");
         throw error;
       }
+      if (revised || this.handoff.awaitingOperator) this.refresh(current, this.handoff.held);
       if (revised) {
-        this.refresh(current, this.handoff.held);
         return { kind: "deliver", invocationId: current.invocationId, result: revised };
       }
     }

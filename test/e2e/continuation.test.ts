@@ -32,23 +32,20 @@ test("native Claude receives a full background, then a verified continuation and
           const messages = JSON.stringify(input.messages);
           if (!input.tools?.length && messages.includes("Write the title")) return { text: "LoopForge" };
           assert.ok(input.tools?.some(t => t.name === status));
-          if (!ref || step++ === 0) return { name: status, input: { loopId, view: "handle" } };
-          const match = [...messages.replaceAll('\\"', '"').matchAll(/"submissionHandle"\s*:\s*(\{[^{}]+\})/g)].at(-1);
-          assert.ok(match, "missing handle in tool result");
-          const submissionHandle = JSON.parse(match[1]!);
+          if (!ref || step++ === 0) return { name: status, input: { view: "current" } };
           assert.ok(Array.isArray(input.messages));
           const last = JSON.stringify(input.messages.at(-1));
           if (step === 3) assert.ok(last.includes("REFERENCE_SAMPLE"), "first continuation must be complete");
           if (step === 4) {
             assert.ok(last.includes("unchanged · view=inputs select=read"), "missing native confirmation");
             assert.ok(!last.includes("REFERENCE_SAMPLE"));
-            return { name: status, input: { loopId, view: "inputs", select: "read", refs: [ref], partId: "info" } };
+            return { name: status, input: { view: "inputs", select: "read", refs: [ref], partId: "info" } };
           }
           if (step === 5) {
             assert.ok(last.includes(original));
-            return { name: next, input: { submissionHandle, evaluation: { decision: "complete", memory_patch: {} } } };
+            return { name: next, input: { evaluation: { decision: "complete", memory_patch: {} } } };
           }
-          return { name: next, input: { submissionHandle, evaluation: {
+          return { name: next, input: { evaluation: {
             decision: "continue", next_context: "same_invocation", memory_patch: {},
           } } };
         } catch (error) { failure = error; throw error; }

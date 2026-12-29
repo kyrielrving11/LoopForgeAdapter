@@ -97,9 +97,9 @@ loopforge-adapter start --workspace "C:\work\my-project" --loopforge-cli "C:\wor
 Agent 编写轮次提交。LoopForge 字段含义以其实时工具 schema、提示词
 和 `guidanceId` 为准。
 
-核心和适配器需要配套升级。私有连接要求 `host_control_v2`，版本不匹配会在启动 Claude 前报错。
+核心和适配器需要配套升级。私有连接要求 `host_control_v3`，版本不匹配会在启动 Claude 前报错。
 
-首次启动和切换会话时，适配器给模型固定的宿主说明和核心生成的工作提示。初始提示可以不带 `submissionHandle`。模型可用提示中的 `loopId` 调用 `loopforge_status(loopId, view="handle")`，需要显式句柄的工具原样带回该值，受控 Dream 由宿主绑定。适配器管理启动、暂停、恢复和停止。任务中的普通聊天与 `--current-user-instruction` 均不能自行签发可信请求身份。
+首次启动和切换会话时，适配器给模型固定的宿主说明和核心生成的工作提示。宿主自动绑定当前 Loop 和写入获准时的工作版本。保存检查点只需传 `{}`，回复待答问题只需传 `operation="respond"` 和 `response`。适配器管理启动、暂停、恢复和停止。任务中的普通聊天与 `--current-user-instruction` 均不能自行签发可信请求身份。
 
 | 情况 | 应当怎样继续 |
 | --- | --- |
@@ -136,7 +136,7 @@ L2 标记。适配器核对操作、会话和轮次后，在当前 Claude 会话
 
 Dream 写入成功时默认返回简短回执和新句柄。`no_effect` 保留原句柄，不带提示正文和投递模式。
 重复发送相同的人工答复只返回确认。遇到 `submission_handle_mismatch` 时，先查看
-`view="current"` 和 `view="handle"`，确认原操作仍适用后再提交。
+`view="current"`，确认原操作仍适用后再提交。
 
 普通拒收在当前会话内修复。每次压缩恢复时，核心核对执行权、分支和当前工作快照，
 从与 `view="current"` 共用的索引生成位置、必要提醒和查阅入口。适配器原样转交。若核对失败或读取期间收到新请求，本次恢复会中止。

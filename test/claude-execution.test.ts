@@ -111,7 +111,7 @@ test("a work change revokes an in-flight Dream permission without losing its out
   const boundary = new ClaudeExecutionBoundary("loopforge-adapter");
   const tool = "mcp__loopforge-adapter__loopforge_dream";
   const old = admission(boundary.preTool(event("PreToolUse", "old", tool)));
-  boundary.invalidatePendingDreams();
+  boundary.invalidatePendingWrites();
   assert.throws(() => boundary.begin("loopforge_dream", old), /admission/);
   assert.deepEqual(boundary.pendingToolIds(""), ["old"]);
   boundary.observe(event("PostToolUseFailure", "old", tool));
