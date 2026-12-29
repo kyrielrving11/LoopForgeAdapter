@@ -143,7 +143,7 @@ Dream 写入成功时默认返回简短回执和新句柄。`no_effect` 保留�
 原始任务、验收、上轮报告、记忆正文和命令结果均不会被自动重发。
 若提示有待复查记忆，可用 `view="memory"` 配合 `section="revisit"` 查询。
 
-用 `loopforge_status(loopId, view="current")` 定位当前工作。加 `select="task"` 查任务声明和硬约束，
+用 `loopforge_status({})` 定位当前工作。加 `select="task"` 查任务声明和硬约束，
 加 `select="focus"` 查当前选中内容及更新，加 `select="handoff"` 查上轮作者报告。
 如需完整工作快照，加 `select="restore"`。操作依赖旧授权时，先用 `view="inputs", select="active"`
 核对有效范围、撤回和待核实的指令。后续读取可带上索引的 `snapshotRef` 来核对版本。

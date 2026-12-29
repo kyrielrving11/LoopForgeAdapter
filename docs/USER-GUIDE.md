@@ -271,7 +271,9 @@ answer to an already answered request only acknowledges the request.
 After `submission_handle_mismatch`, inspect `view="current"` for changed inputs
 before deciding whether the intended action still applies.
 
-Hosted Dream takes `memory_patch` and optional `delivery`. The host binds the
+Use `loopforge_status({})` for the current index. Hosted Dream takes
+`memory_patch` and optional `delivery`. An upsert needs only text for a new note.
+Use the returned ID to edit it or mark it with `revisit: [{id, op: "mark"}]`. The host binds the
 held version at admission and refuses a queued write if that version changes.
 An applied MCP Dream defaults to a short receipt and new handle.
 A `no_effect` result keeps the same handle without a prompt or delivery mode.

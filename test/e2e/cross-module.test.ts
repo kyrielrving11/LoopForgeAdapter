@@ -5,7 +5,7 @@ import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { AGENT_TOOLS, LoopForgeMcpBridge } from "../../src/mcp/bridge.js";
-import { BridgeControlClient } from "../../src/mcp/control.js";
+import { BridgeControlClient, bridgeResultForAgent } from "../../src/mcp/control.js";
 import { classifyLoopForgeNextResult } from "../../src/mcp/loopforge-result.js";
 import type { TrustedRequest } from "../../src/request-boundary.js";
 import { LoopForgeSupervisor } from "../../src/supervisor.js";
@@ -254,6 +254,34 @@ test("hosted Dream binds once, refuses injected handles and never rebases queued
   } finally { await close(); }
 });
 
+test("a hosted author can save plain text and use the suggested reads verbatim", options, async () => {
+  const { supervisor, loopId, act, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Keep a note" });
+    const call = async (tool: string, input: Record<string, unknown>) => {
+      const decision = await act(tool, input);
+      assert.equal(decision.kind, "deliver");
+      const result = bridgeResultForAgent(decision)!;
+      assert.ok(!result.isError);
+      return JSON.parse(result.content![0]!.text!);
+    };
+    const receipt = await call("dream", { memory_patch: { upsert: [{ text: "Plain note" }] } });
+    const [id] = receipt.dream.memory.upserted;
+    assert.ok(id);
+    assert.doesNotMatch(JSON.stringify(receipt), /sessionId|submissionHandle|stateHash/);
+    const directory = await call("status", { view: "memory" });
+    assert.deepEqual(directory.readCurrentExample, { view: "memory", memoryIds: [id] });
+    assert.match(JSON.stringify(await call("status", directory.readCurrentExample)), /Plain note/);
+    const current = await call("status", {});
+    assert.equal(current.view, "current");
+    assert.equal((await call("status", current.items[0].work.read.restore)).select, "restore");
+    const help = await call("status", { view: "help", topic: "memory" });
+    assert.doesNotMatch(JSON.stringify(help.guide), /loopId/);
+    await call("dream", { memory_patch: { revisit: [{ id, op: "mark" }] } });
+    assert.equal((await call("status", { view: "memory", section: "revisit" })).items.length, 1);
+  } finally { await close(); }
+});
+
 test("a short Dream refreshes the host without exposing a marked note until requested", options, async () => {
   const events: Array<Record<string, unknown>> = [];
   const { supervisor, host, loopId, core, act, close } = setup(e => events.push(e));
@@ -263,7 +291,7 @@ test("a short Dream refreshes the host without exposing a marked note until requ
     const before = await live(core, loopId);
     const result = await act("dream", { memory_patch: {
       upsert: [{ id: "refund", title: "Cutoff", text: secret }],
-      revisit: [{ op: "mark", memoryId: "refund" }],
+      revisit: [{ op: "mark", id: "refund" }],
     } });
     const receipt = JSON.parse(result.result.content![0]!.text!);
     assert.equal(receipt.dream.delivery, "effect");
