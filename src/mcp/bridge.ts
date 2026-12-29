@@ -47,16 +47,29 @@ function heldVersion(previous: unknown, current: unknown): current is Handle {
     previous.sessionId === current.sessionId && previous.roundId === current.roundId;
 }
 
-/** Bind the accepted record to the exact submitted attempt. A valid L2
- * header alone cannot authorize retiring the current conversation. */
-function verifiedSuccessor(previous: Handle, metadata: Record<string, unknown>):
-    metadata is Record<string, unknown> & { submissionHandle: Handle } {
-  const { submissionHandle: next, submission_receipt: receipt, contextReason } = metadata;
-  return (contextReason === "agent_requested" || contextReason === "agent_continuation") &&
-    isHandle(next) && next.sessionId === previous.sessionId && next.roundId !== previous.roundId &&
-    isRecord(receipt) && receipt.disposition === "accepted" && receipt.transaction_id === previous.transactionId &&
-    receipt.round_id === previous.roundId && receipt.decision === "continue" &&
+/** Both an accepted continuation and an author stop commit this attempt. */
+function committed(previous: Handle, receipt: unknown, decision: unknown): receipt is Record<string, unknown> {
+  return isRecord(receipt) && receipt.transaction_id === previous.transactionId &&
+    receipt.round_id === previous.roundId && receipt.decision === decision &&
     receipt.entered_history === true && receipt.record === "committed";
+}
+
+/** A recovered stop on resume has a separate route. Only validate a live
+ * next reply against the decision that was actually submitted here. */
+function verifiedStop(previous: unknown, args: Record<string, unknown>, result: McpToolResult): boolean {
+  const body = singleObject(result);
+  if (!body || !isHandle(previous) || body.sessionId !== previous.sessionId ||
+      body.submissionHandle != null || body.recovery != null) return false;
+  const { stopReason, submission_receipt: receipt } = body;
+  // A control interrupt can stop a session without accepting this submission.
+  if (stopReason == null || stopReason === "cancelled") return body.sessionStatus === "stopped" &&
+    (!isRecord(receipt) || receipt.transaction_id !== previous.transactionId);
+  if (args.recovery !== undefined || !isRecord(args.evaluation)) return false;
+  const decision = args.evaluation.decision;
+  return ((decision === "complete" && stopReason === "completed") ||
+    (decision === "blocked" && stopReason === "blocked")) &&
+    committed(previous, receipt, decision) && receipt.disposition === "stopped" &&
+    receipt.loop_stop_reason === stopReason;
 }
 
 /** Check the evidence appropriate to the operation. Explicit recovery
@@ -72,11 +85,18 @@ function verifiedTransition(previous: Handle, args: Record<string, unknown>, met
       recovery.redo_round === metadata.round && typeof metadata.round === "number" &&
       isRecord(recovery.restore) && recovery.restore.status === "verified";
   }
-  if (args.evaluation === undefined || recovery !== undefined) return false;
+  if (!isRecord(args.evaluation) || recovery !== undefined) return false;
+  const { decision, next_context } = args.evaluation;
   if (contextReason === "enforcement_retry")
-    return next.roundId === previous.roundId && isRecord(receipt) && receipt.round_id === previous.roundId &&
+    return decision === "complete" && next.roundId === previous.roundId &&
+      isRecord(receipt) && receipt.round_id === previous.roundId && receipt.decision === decision &&
+      receipt.transaction_id === undefined && typeof receipt.rejection_check === "string" && !!receipt.rejection_check.trim() &&
       receipt.disposition === "rejected" && receipt.record === "none" && receipt.entered_history === false;
-  return verifiedSuccessor(previous, metadata);
+  return decision === "continue" && next_context === metadata.contextMode &&
+    (contextReason === "agent_requested" || contextReason === "agent_continuation") &&
+    next.roundId !== previous.roundId && committed(previous, receipt, decision) &&
+    receipt.disposition === "accepted" && isRecord(receipt.context) &&
+    receipt.context.requested === next_context && receipt.context.status === "prepared";
 }
 
 export function singleObject(result: McpToolResult): Record<string, unknown> | undefined {
@@ -153,7 +173,12 @@ export class LoopForgeMcpBridge {
 
     const classification = classifyLoopForgeNextResult(result);
     const inline = dream || answer || relay;
-    if (classification.kind === "error") return { kind: "forward", result };
+    if (classification.kind === "error") return classification.stalled
+      ? { kind: "inactive", status: "stalled", result }
+      : { kind: "forward", result };
+    if (classification.kind === "inactive" && classification.status === "stalled") return classification;
+    if (classification.kind === "terminal" && !inline && !verifiedStop(previous, args, result))
+      return invalid();
     if (classification.kind !== "prompt") return inline ? invalid() : classification;
 
     const { metadata } = classification;

@@ -9,7 +9,7 @@ import { BridgeControlClient, bridgeResultForAgent } from "../../src/mcp/control
 import { classifyLoopForgeNextResult } from "../../src/mcp/loopforge-result.js";
 import type { TrustedRequest } from "../../src/request-boundary.js";
 import { LoopForgeSupervisor } from "../../src/supervisor.js";
-import { client, ControlledHost, inspect, lifecycleE2eSkip, live, workspace } from "../fixtures/lifecycle.js";
+import { client, ControlledHost, inspect, inspectRound, lifecycleE2eSkip, live, workspace } from "../fixtures/lifecycle.js";
 
 const options = { skip: lifecycleE2eSkip };
 const key = (messageId: string) => ({ source: "desk", messageId, revision: "1" });
@@ -279,6 +279,90 @@ test("a hosted author can save plain text and use the suggested reads verbatim",
     assert.doesNotMatch(JSON.stringify(help.guide), /loopId/);
     await call("dream", { memory_patch: { revisit: [{ id, op: "mark" }] } });
     assert.equal((await call("status", { view: "memory", section: "revisit" })).items.length, 1);
+  } finally { await close(); }
+});
+
+test("a mismatched stop receipt cannot end a live host, and saved history reconciles it once", options, async () => {
+  const { supervisor, loopId, act, core, project, close } = setup();
+  const actual = core.callTool.bind(core);
+  let submissions = 0;
+  try {
+    await supervisor.start({ loopId, task: "Reconcile a lost completion receipt." });
+    core.callTool = async (...args) => {
+      const result = await actual(...args);
+      if (args[0] === "loopforge_next") {
+        submissions++;
+        const block = result.content![0]!;
+        const body = JSON.parse(block.text!);
+        body.submission_receipt.transaction_id = "stale-transaction";
+        block.text = JSON.stringify(body);
+      }
+      return result;
+    };
+    const response = await act("next", { evaluation: { decision: "complete" } });
+    assert.equal(response.kind, "deliver");
+    const visible = bridgeResultForAgent(response)!;
+    assert.equal(visible.isError, true);
+    assert.equal(JSON.parse(visible.content![0]!.text!).error.code, "outcome_unknown");
+    assert.ok(supervisor.activeInvocation);
+    const status = await act("status", { view: "session" });
+    assert.equal(status.kind, "deliver");
+    const session = bridgeResultForAgent(status)!;
+    const saved = JSON.parse(session.content![0]!.text!);
+    assert.equal(saved.status, "stopped");
+    assert.equal(saved.last_submission.decision, "complete");
+    assert.equal(saved.last_submission.entered_history, true);
+    assert.deepEqual((await inspect(project, loopId)).rounds, [1]);
+    assert.equal(submissions, 1);
+  } finally { await close(); }
+});
+
+test("a fragmented focus preserves instruction content and all suggested reads work without private IDs", options, async () => {
+  const { supervisor, loopId, act, core, close } = setup();
+  const relay = '请核对 🧭 "loopId"\n'.repeat(6000);
+  try {
+    await supervisor.start({ loopId, task: "Review the relay" });
+    const intake = await act("next", { currentUserInstruction: relay });
+    assert.equal(intake.kind, "deliver");
+    const { incoming } = JSON.parse(bridgeResultForAgent(intake)!.content!.at(-1)!.text!);
+    assert.equal(incoming.status, "stored");
+    const before = await live(core, loopId);
+    const read = async (args: object) => {
+      const response = await act("status", args);
+      assert.equal(response.kind, "deliver");
+      const result = bridgeResultForAgent(response)!;
+      assert.ok(!result.isError);
+      return JSON.parse(result.content![0]!.text!);
+    };
+    const fragmented = async (query: object) => {
+      let cursor: string | undefined, json = "", pages = 0;
+      do {
+        const page = await read({ ...query, ...(cursor && { cursor }) });
+        const { fragment } = page.items[0];
+        assert.equal(fragment.offset, json.length);
+        json += fragment.json;
+        cursor = page.nextCursor;
+        assert.equal(fragment.final, !cursor);
+        pages++;
+      } while (cursor);
+      assert.ok(pages > 1);
+      return JSON.parse(json);
+    };
+    const row = await fragmented({ view: "current", select: "focus" });
+    assert.equal(row.heldId, undefined);
+    // The focus is a display projection. Only inputs promises original whitespace.
+    assert.ok(row.work.instruction.text === relay.trim());
+    const directory = await read({ view: "inputs", select: "directory" });
+    // The initial task can have the same origin. Match the exact accepted event.
+    const { localRef } = directory.items.find((item: { localRef: string }) => item.localRef === incoming.localRef);
+    const input = await fragmented({ view: "inputs", select: "read", refs: [localRef] });
+    assert.ok(input.original === relay);
+    for (const route of Object.values(row.work.read) as { view: string; select: string }[]) {
+      const page = await read(route);
+      assert.equal(page.view, route.view);
+      assert.equal(page.select, route.select);
+    }
+    assert.deepEqual(await live(core, loopId), before);
   } finally { await close(); }
 });
 
@@ -588,7 +672,14 @@ test("a saved operator wait survives retirement and accepts one matching answer 
     await supervisor.pause();
     await core.close();
 
-    await assert.rejects(next.resume({ loopId, invocationLost: true }), new RegExp(requestId));
+    await assert.rejects(next.resume({ loopId, invocationLost: true }), (error: Error) => {
+      assert.ok(error.message.includes(requestId));
+      assert.match(error.message, /inspect LOOP_ID --round 2 --json .*attempt 1/);
+      assert.doesNotMatch(error.message, /Which release/);
+      return true;
+    });
+    const saved = await inspectRound(project, loopId, 2);
+    assert.match(JSON.stringify(saved.events), /Which release/);
     const response = "RELEASE_B_APPROVED";
     await assert.rejects(next.resumeWithAnswer(loopId, { requestId: requestId + "x", response }), /matching/);
     assert.equal((await inspect(project, loopId)).session.entry.loop_lineage.status, "paused");

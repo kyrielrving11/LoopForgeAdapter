@@ -45,7 +45,7 @@ export type LoopForgeResultClassification =
   | { kind: "prompt"; prompt: string; metadata: LoopForgePromptMetadata; result: McpToolResult }
   | { kind: "inactive"; status: "paused" | "stalled"; result: McpToolResult }
   | { kind: "terminal"; result: McpToolResult }
-  | { kind: "error"; code?: string; result: McpToolResult }
+  | { kind: "error"; code?: string; stalled?: true; result: McpToolResult }
   | { kind: "invalid"; reason: string; result: McpToolResult };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -81,8 +81,12 @@ export function classifyLoopForgeNextResult(result: McpToolResult): LoopForgeRes
     return { kind: "invalid", reason: "A tool error cannot deliver a prompt", result };
   if (result.isError === true || body?.ok === false || isRecord(body?.submissionError)) {
     const error = body?.error ?? body?.submissionError;
-    return isRecord(error) && typeof error.code === "string"
-      ? { kind: "error", code: error.code, result } : { kind: "error", result };
+    const stalled = body?.ok === false && body.prompt == null &&
+      (body.sessionStatus ?? body.stopReason) === "stalled" &&
+      (body.stopReason == null || body.stopReason === "stalled");
+    return { kind: "error", result, ...(stalled && { stalled: true }),
+      ...(isRecord(error) && typeof error.code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(error.code)
+        ? { code: error.code } : {}) };
   }
   if (!Array.isArray(content)) return { kind: "invalid", reason: "MCP result has no content array", result };
   if (body?.ok === true && (body.prompt == null) && body.error === undefined) {

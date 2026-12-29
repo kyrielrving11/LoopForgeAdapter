@@ -13,8 +13,10 @@ export function transition(mode: LoopForgeContextMode, previous = held) {
     submissionHandle: { ...previous, roundId: retry ? previous.roundId : "r2", transactionId: "t2" },
     submission_receipt: {
       round_id: previous.roundId, entered_history: !retry,
-      ...(retry ? { disposition: "rejected", record: "none" } : {
+      ...(retry ? { disposition: "rejected", record: "none", decision: "complete",
+        rejection_check: "required_command_failed" } : {
         disposition: "accepted", record: "committed", decision: "continue", transaction_id: previous.transactionId,
+        context: { requested: mode, status: "prepared" },
       }),
     },
   };

@@ -56,6 +56,8 @@ export interface SupervisorOptions {
   /** Native Claude session to resume for a cold adapter process. */
   resumeSessionId?: string;
   onTerminalResult?: (result: McpToolResult) => void;
+  /** A paused or stalled next call has no successor and no terminal callback. */
+  onInactiveResult?: (status: "paused" | "stalled", result: McpToolResult) => void;
   onAudit?: (event: SupervisorAuditEvent) => void;
 }
 
@@ -105,6 +107,7 @@ export class LoopForgeSupervisor {
   private readonly bridgeServerName: string;
   private readonly resumeSessionId: string | undefined;
   private readonly onTerminalResult: ((result: McpToolResult) => void) | undefined;
+  private readonly onInactiveResult: SupervisorOptions["onInactiveResult"];
   private readonly onAudit: ((event: SupervisorAuditEvent) => void) | undefined;
   private readonly toolObserver: ToolObserver | undefined;
   private operations: Promise<void> = Promise.resolve();
@@ -131,6 +134,7 @@ export class LoopForgeSupervisor {
     this.bridgeServerName = options.bridgeServerName ?? "loopforge-adapter";
     this.resumeSessionId = options.resumeSessionId;
     this.onTerminalResult = options.onTerminalResult;
+    this.onInactiveResult = options.onInactiveResult;
     this.onAudit = options.onAudit;
     if (this.onAudit) this.toolObserver = new ToolObserver(event => this.audit(event));
   }
@@ -329,11 +333,26 @@ export class LoopForgeSupervisor {
       if (classification.kind === "error" && classification.code === "lease_conflict") {
         throw new Error("LoopForge lease conflict. Check the active process before retrying. No host was started.");
       }
+      if (classification.kind === "error" && classification.code) {
+        // Surface the stable code without echoing private messages, IDs or input.
+        const advice = classification.stalled ? "Inspect the saved work before resuming. Do not resubmit." :
+          classification.code === "state_unavailable" ? "Check the workspace and saved loop ID." :
+          classification.code === "loop_exists" ? "Inspect the existing loop and resume it if appropriate." :
+          classification.code === "invalid_argument" ? "Check the input against the core tool schema." :
+          "Check the workspace and core diagnostics.";
+        throw new Error(`LoopForge ${tool} failed (${classification.code}). ${advice} No host was started.`);
+      }
       if (classification.kind === "inactive") {
         const pending = singleObject(result)?.pendingOperatorRequest;
-        if (isRecord(pending) && typeof pending.requestId === "string")
+        if (isRecord(pending) && typeof pending.requestId === "string") {
+          const { round, attempt } = pending;
+          const location = typeof round === "number" && Number.isSafeInteger(round) && round > 0
+            ? ` with loopforge inspect LOOP_ID --round ${round} --json` +
+              (typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt > 0 ? ` (attempt ${attempt})` : "")
+            : "";
           throw new Error("LoopForge paused for operator request " + pending.requestId +
-            ". Review the saved question and resume with --answer-file FILE.");
+            ". Review the saved question" + location + " and resume with --answer-file FILE.");
+        }
         throw new Error("LoopForge session is " + classification.status + ". Inspect the loop before resuming.");
       }
       if (classification.kind === "terminal") {
@@ -582,6 +601,7 @@ export class LoopForgeSupervisor {
       case "inactive":
         this.requests = undefined;
         await this.retire(current, "user_interrupt");
+        this.onInactiveResult?.(decision.status, decision.result);
         return { kind: "paused", previousInvocationId: current.invocationId, result: decision.result };
       case "terminal":
         this.requests = undefined;

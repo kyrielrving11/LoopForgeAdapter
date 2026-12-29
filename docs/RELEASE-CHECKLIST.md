@@ -16,6 +16,7 @@ npm ci
 npm run check
 npm test
 $env:LOOPFORGE_CLI = 'C:\path\to\LoopForge\loopforge\dist\cli.js'
+$env:CLAUDE_EXECUTABLE = (Get-Command claude.exe).Source
 $env:CLAUDE_RUNTIME_E2E = '1'
 npm run test:e2e
 npm pack --dry-run --json
@@ -44,7 +45,7 @@ clear and restart, with previous dynamic tool results absent. Units verify
 source changes force confirmed restart, deleted sources fail without a new
 host, and invalid/oversized text is never silently truncated. These checks
 do not measure task continuity or provider costs; see the separate
-[long-task comparison plan](./LONG-RUN-EVALUATION.zh-CN.md).
+[long-task comparison plan](https://github.com/kyrielrving11/LoopForgeAdapter/blob/main/docs/LONG-RUN-EVALUATION.zh-CN.md).
 
 Check startup and compaction separately.
 

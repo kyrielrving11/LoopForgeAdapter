@@ -59,23 +59,28 @@ MCP configuration. They do not pass through the LoopForge client.
 
 | Result | Adapter action |
 | --- | --- |
-| `same_invocation` (L1) | Deliver the exact `loopforge_next` result to the current native session |
-| `same_round_retry` (L0) | Deliver the exact result to the current native session |
+| `same_invocation` (L1) | Deliver the prompt and agent-facing receipt in the current native session |
+| `same_round_retry` (L0) | Deliver the new attempt and rejection receipt in the current native session |
 | New `fresh_invocation` boundary (L2) | Withhold the result from the old invocation and start a clean native session |
 | Held update at any level | Validate the operation, session and round. Refresh in place without a submission receipt |
-| No-op Dream or repeated identical operator answer | Forward the acknowledgement with the unchanged handle |
+| No-op Dream | Forward the acknowledgement and keep the same private handle |
 | Agent checkpoint recovery | Verify the requested target, restore status and redo round before starting a clean session |
 | Applied Dream with effect-only delivery | Forward the receipt and bind compact recovery to the new version |
-| Stopped session or terminal reason (completed, blocked, cancelled) | Retire the host and report the result once |
-| Paused or stalled result from next or resume | Leave the loop resumable. Do not call the terminal handler or claim a scheduled successor |
+| Live completion or block | Verify the stopping decision against its committed receipt, retire the host and report the result once |
+| Control cancellation or a saved terminal result on resume | Report the stop without inferring a newly committed evaluation |
+| Paused or stalled next result, including a stalled error | Retire the host and notify `onInactiveResult`. No terminal callback or scheduled successor |
+| Inactive resume | Leave the loop resumable. Report the pending request or state before starting a host |
 | Operator request in a live chat | Keep the conversation available for the actual answer. The held round waits |
 | Explicit tool refusal | Return the error in the current conversation |
 | Unverified clean handoff on a controlled host | Retire the old execution and stop before scheduling a successor |
 | Other invalid work transition | Withhold the unverified content and return `outcome_unknown` |
 
-The bridge checks the mode, reason and level together. For an accepted
-submission the receipt must refer to the submitted round and transaction.
-For a rejected attempt it must name the same round with no committed record.
+The bridge checks mode, reason and level together. A live accepted receipt
+must match the submitted round, transaction and decision. A continuation
+also needs the requested context prepared. A rejection must identify a failed
+completion check on the same round with a new handle and no committed record.
+The bridge verifies private metadata before the host passes the agent-facing
+receipt to the model. The host clears the pending question after publication.
 The agent's checkpoint path returns a verified recovery result independently
 of the evaluation receipt. A stale handle cannot advance work.
 

@@ -80,7 +80,7 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
     },
     async callTool(name) {
       if (name === "loopforge_start") return prompt(firstPrompt, "OLD_FIXED_HANDLE_8c1");
-      return ++submissions === 1 ? prompt(nextPrompt, "NEW_FIXED_HANDLE_b91") : { content: [{ type: "text", text: '{"ok":true,"stopReason":"completed"}' }] };
+      return ++submissions === 1 ? prompt(nextPrompt, "NEW_FIXED_HANDLE_b91") : peer.completed();
     },
   };
   const nodePty = require("node-pty") as { spawn: PtyFactory };
@@ -260,7 +260,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const peer = controlPeer();
+  const peer = controlPeer("lf-session", "lf-loop", true);
   const { prompt } = peer;
   let submissions = 0;
   const loopforge: LoopForgeMcpClient = {
@@ -274,7 +274,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
       submissions++;
       if (submissions === 1) return prompt(retryMarker, "RETRY_HANDLE_751", "same_round_retry");
       if (submissions === 2) return prompt(nextPrompt, "NEW_HANDLE_928");
-      return { content: [{ type: "text", text: '{"ok":true,"stopReason":"completed"}' }] };
+      return peer.completed();
     },
   };
   let hostStarts = 0;

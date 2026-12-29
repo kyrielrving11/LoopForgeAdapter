@@ -5,16 +5,23 @@ import assert from "node:assert/strict";
 
 /** Native transport-only tests supply synthetic work. Cross-process lifecycle
  * tests exercise persistence and the real core's ownership checks separately. */
-export function controlPeer(sessionId = "lf-session", loopId = "lf-loop") {
+export function controlPeer(sessionId = "lf-session", loopId = "lf-loop", retryFirst = false) {
   let work: Record<string, unknown> & { submissionHandle: Handle };
   let control: Record<string, unknown> | undefined;
   return {
     async enableHosting() {},
     submission() {
-      const evaluation = work.submissionHandle.roundId === "r2"
+      const evaluation = work.submissionHandle.roundId === "r2" || (retryFirst && work.contextReason === "first_round")
         ? { decision: "complete", memory_patch: {} }
         : { decision: "continue", next_context: "fresh_invocation", memory_patch: {} };
       return { submissionHandle: work.submissionHandle, evaluation };
+    },
+    completed() {
+      const { roundId, transactionId } = work.submissionHandle;
+      const text = JSON.stringify({ ok: true, sessionId, loopId, sessionStatus: "stopped", stopReason: "completed",
+        submission_receipt: { round_id: roundId, transaction_id: transactionId, decision: "complete",
+          entered_history: true, record: "committed", disposition: "stopped", loop_stop_reason: "completed" } });
+      return { content: [{ type: "text", text }] };
     },
     prompt(text: string, transactionId: string, mode: "fresh_invocation" | "same_round_retry" = "fresh_invocation") {
       const receipt = work ? transition(mode, work.submissionHandle) : undefined;

@@ -14,8 +14,8 @@ a second history store.
 
 Requirements: Node.js >=18, a working local Claude Code >=2.1.323 installation,
 an interactive terminal and a separately installed/built LoopForge runtime.
-Use LoopForge 4.2.0 with the B5 private control protocol. Native tests
-use Claude Code 2.1.353 on Windows with Node.js 24.16.0 and a scripted
+Use LoopForge 4.2.0 with the `host_control_v3` private control protocol. Native tests
+have run with Claude Code 2.1.353 and 2.1.358 on Windows with Node.js 24.16.0 and a scripted
 local provider. Install dependencies on each platform with `npm ci` because
 `node-pty` uses native binaries. Check the Node.js requirement of your
 Claude Code installer separately.
@@ -122,8 +122,10 @@ Joined, partial or unrecognised results leave the next prompt at full length.
 A compact event clears pending and confirmed receipts even with diagnostic
 logging disabled. Repeated recovery reads never count as delivery. After
 compaction, a new complete delivery must be observed before shortening
-resumes. The agent can use `view="inputs", select="read"` to open an
-`unchanged` reference or inspect the live `deliveryRef` in Explain.
+resumes. The agent can use `view="inputs", select="read"` with
+`refs=[localRef]` and `partId` to open an `unchanged` reference.
+For a pinned follow-up read, obtain `snapshotRef` from
+`view="current", select="focus"`. Explain is a standalone diagnostic.
 
 The core checks the execution owner, lease and exact saved work before
 compiling recovery from the same index as `view="current"`. A pending

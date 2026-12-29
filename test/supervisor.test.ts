@@ -159,7 +159,7 @@ test("uncontrolled clients cannot synthesize private compact recovery from publi
   try {
     const invocation = await supervisor.start({ task: "do work" });
     assert.ok(invocation);
-    await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: initialHandle, evaluation: { next_context: "same_invocation" } });
+    await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: initialHandle, evaluation: { decision: "continue", next_context: "same_invocation" } });
     assert.equal(host.compactReaders.length, 0);
     assert.equal(supervisor.activeInvocation, invocation);
   } finally {
@@ -193,8 +193,11 @@ test("Supervisor keeps same-round retry in the same invocation", async () => tem
   const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
   try {
     await supervisor.start({ task: "do work" });
-    const result = await supervisor.handleAgentToolCall("loopforge_next", submission);
+    const result = await supervisor.handleAgentToolCall("loopforge_next", {
+      submissionHandle: initialHandle, evaluation: { decision: "complete" },
+    });
     assert.equal(result.kind, "deliver");
+    assert.match(result.result.content![0]!.text!, /retry/);
     if (result.kind === "deliver") assert.equal(result.invocationId, "invocation-1");
     assert.equal(host.starts.length, 1);
     assert.equal(host.stops.length, 0);
@@ -260,7 +263,7 @@ test("Supervisor keeps same-invocation continuation in the same Claude session a
   try {
     await supervisor.start({ task: "do work" });
     const result = await supervisor.handleAgentToolCall("loopforge_next", {
-      submissionHandle: initialHandle, evaluation: { next_context: "same_invocation" },
+      submissionHandle: initialHandle, evaluation: { decision: "continue", next_context: "same_invocation" },
     });
     assert.equal(result.kind, "deliver");
     if (result.kind === "deliver") assert.equal(result.invocationId, "invocation-1");
@@ -442,6 +445,63 @@ test("a stalled or paused round never triggers the terminal callback", async () 
     assert.equal(supervisor.pausedAtSuccessor, false);
     assert.equal(supervisor.activeInvocation, undefined);
   }
+}));
+
+test("a stop for a different transaction cannot fire a terminal callback or trigger another write", async () => tempWorkspace(async workspace => {
+  const host = new FakeHost();
+  const stop = { ok: true, sessionId: initialHandle.sessionId, sessionStatus: "stopped", stopReason: "completed",
+    submission_receipt: { decision: "complete", disposition: "stopped", record: "committed",
+      entered_history: true, round_id: initialHandle.roundId, transaction_id: "other", loop_stop_reason: "completed" } };
+  const loopforge = new FakeLoopForge([prompt("first", "fresh_invocation"),
+    { content: [{ type: "text", text: JSON.stringify(stop) }] }]);
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace,
+    onTerminalResult: () => assert.fail("wrong terminal") });
+  try {
+    const invocation = await supervisor.start({ task: "work" });
+    const result = await supervisor.handleAgentToolCall("loopforge_next", {
+      submissionHandle: initialHandle, evaluation: { decision: "complete" },
+    });
+    assert.equal(result.kind, "deliver");
+    assert.equal(JSON.parse(result.result.content![0]!.text!).error.code, "outcome_unknown");
+    assert.equal(supervisor.activeInvocation, invocation);
+    assert.deepEqual(loopforge.calls, ["loopforge_start", "loopforge_next"]);
+  } finally { await supervisor.stop(); }
+}));
+
+test("a failed restore retires the host only after an explicit stall and never reports completion", async () => tempWorkspace(async workspace => {
+  const host = new FakeHost();
+  const error = (body: object) => ({ isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, ...body }) }] });
+  const preflight = error({ error: { code: "recovery_unavailable" } });
+  const stalled = error({ sessionStatus: "stalled", error: { code: "recovery_unavailable",
+    details: { directive_transaction_id: "committed" } } });
+  const loopforge = new FakeLoopForge([prompt("first", "fresh_invocation"), preflight, stalled]);
+  const events: string[] = [];
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace,
+    onInactiveResult: status => events.push(status), onTerminalResult: () => assert.fail("unexpected terminal") });
+  try {
+    const invocation = await supervisor.start({ task: "work" });
+    const args = { submissionHandle: initialHandle, recovery: { target_checkpoint_id: "ck-1", reason: "restore" } };
+    assert.equal((await supervisor.handleAgentToolCall("loopforge_next", args)).kind, "deliver");
+    assert.equal(supervisor.activeInvocation, invocation);
+    assert.equal((await supervisor.handleAgentToolCall("loopforge_next", args)).kind, "paused");
+    assert.equal(supervisor.activeInvocation, undefined);
+    assert.deepEqual(events, ["stalled"]);
+    assert.deepEqual(loopforge.calls, ["loopforge_start", "loopforge_next", "loopforge_next"]);
+    assert.equal(host.stops.length, 1);
+  } finally { await supervisor.stop(); }
+}));
+
+test("startup reports a stable refusal code without echoing the private payload", async () => tempWorkspace(async workspace => {
+  const host = new FakeHost();
+  const error = { code: "state_unavailable", message: "private payload", details: { response: "secret" } };
+  const loopforge = new FakeLoopForge([{ isError: true, content: [{ type: "text", text: JSON.stringify({ ok: false, error }) }] }]);
+  const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
+  await assert.rejects(supervisor.resume({ loopId: "missing" }), (err: Error) => {
+    assert.match(err.message, /state_unavailable.*workspace/);
+    assert.doesNotMatch(err.message, /private payload|secret/);
+    return true;
+  });
+  assert.equal(host.starts.length, 0);
 }));
 
 test("Supervisor returns a persisted terminal result from resume without starting an Agent", async () => tempWorkspace(async (workspace) => {

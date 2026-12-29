@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -30,6 +30,15 @@ test("unattended is an explicit launch mode independent of the task input", asyn
     }
   }
 });
+
+test("a linked adapter installation runs the CLI instead of silently exiting", () => workspace(directory => {
+  const link = path.join(directory, "linked dist");
+  symlinkSync(path.resolve("dist/src"), link, "junction");
+  try {
+    const output = execFileSync(process.execPath, [path.join(link, "cli.js"), "help"], { encoding: "utf8" });
+    assert.match(output, /loopforge-adapter start/);
+  } finally { unlinkSync(link); }
+}));
 
 test("both CLI reference tables cover every runtime option", () => {
   const help = execFileSync(process.execPath, ["dist/src/cli.js", "--help"], { encoding: "utf8" });

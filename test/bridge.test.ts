@@ -28,14 +28,15 @@ test("bridge exposes only available work tools from live schemas", async () => {
 });
 
 test("the bridge verifies retry, same-invocation and fresh transitions against the submitted work", async () => {
-  const args = { submissionHandle: held, evaluation: {} };
-  const call = (metadata: object, input: object = args) =>
+  const call = (metadata: object, input: object) =>
     new LoopForgeMcpBridge(new FakeClient({ content: [
       { type: "text", text: "work" }, { type: "text", text: JSON.stringify(metadata) },
     ] })).callAgentTool("loopforge_next", { ...input });
   for (const mode of ["same_round_retry", "same_invocation", "fresh_invocation"] as const) {
     const metadata = transition(mode);
-    const decision = await call(metadata);
+    const args = { submissionHandle: held, evaluation: mode === "same_round_retry" ?
+      { decision: "complete" } : { decision: "continue", next_context: mode } };
+    const decision = await call(metadata, args);
     assert.equal(decision.kind, mode === "fresh_invocation" ? mode : "forward");
     if (decision.kind === "forward") assert.deepEqual(decision.handle, metadata.submissionHandle);
     if (decision.kind === "fresh_invocation") {
@@ -44,20 +45,47 @@ test("the bridge verifies retry, same-invocation and fresh transitions against t
     }
     if ("classification" in decision) assert.equal(decision.classification?.prompt, "work");
     assert.equal((await call(metadata, {})).kind, "invalid");
-    for (const change of [{ round_id: "other" }, { record: "rollback_directive" }, { disposition: "stopped" }]) {
+    assert.equal((await call(metadata, { ...args, evaluation: { decision: "blocked", blocker: "wait" } })).kind, "invalid");
+    const opposite = mode === "same_invocation" ? "fresh_invocation" : "same_invocation";
+    assert.equal((await call(metadata, { ...args, evaluation: { decision: "continue", next_context: opposite } })).kind, "invalid");
+    const changes = mode === "same_round_retry" ? [{ transaction_id: "committed" }, { rejection_check: undefined }]
+      : [{ context: { requested: opposite, status: "prepared" } }, { context: { requested: mode, status: "pending" } }];
+    for (const change of [{ round_id: "other" }, { record: "rollback_directive" }, { disposition: "stopped" }, ...changes]) {
       const submission_receipt = { ...metadata.submission_receipt, ...change };
-      assert.equal((await call({ ...metadata, submission_receipt })).kind, "invalid");
+      assert.equal((await call({ ...metadata, submission_receipt }, args)).kind, "invalid");
     }
     const submissionHandle = { ...metadata.submissionHandle, roundId: mode === "same_round_retry" ? "other" : held.roundId };
-    assert.equal((await call({ ...metadata, submissionHandle })).kind, "invalid");
+    assert.equal((await call({ ...metadata, submissionHandle }, args)).kind, "invalid");
   }
   const redo = { ...transition("fresh_invocation"), contextReason: "recovery_redo", submission_receipt: undefined,
     recovery: { target_checkpoint_id: "ck-1", redo_round: 2, restore: { status: "verified" } } };
   const recover = { submissionHandle: held, recovery: { target_checkpoint_id: "ck-1" } };
   assert.equal((await call(redo, recover)).kind, "fresh_invocation");
-  assert.equal((await call(redo)).kind, "invalid");
+  assert.equal((await call(redo, { submissionHandle: held, evaluation: {} })).kind, "invalid");
   for (const change of [{ target_checkpoint_id: "ck-2" }, { redo_round: 1 }, { restore: { status: "pending" } }])
     assert.equal((await call({ ...redo, recovery: { ...redo.recovery, ...change } }, recover)).kind, "invalid");
+});
+
+test("live completion and blocked stops must match the submitted decision and committed attempt", async () => {
+  for (const decision of ["complete", "blocked"]) {
+    const stopReason = decision === "complete" ? "completed" : "blocked";
+    const receipt = { round_id: held.roundId, transaction_id: held.transactionId, decision,
+      record: "committed", entered_history: true, disposition: "stopped", loop_stop_reason: stopReason };
+    const call = async (change: object) => {
+      const text = JSON.stringify({ ok: true, stopReason, sessionStatus: "stopped", sessionId: held.sessionId,
+        submission_receipt: receipt, ...change });
+      const bridge = new LoopForgeMcpBridge(new FakeClient({ content: [{ type: "text", text }] }));
+      const evaluation = decision === "complete" ? { decision } : { decision, blocker: "input unavailable" };
+      return (await bridge.callAgentTool("loopforge_next", { submissionHandle: held, evaluation })).kind;
+    };
+    assert.equal(await call({}), "terminal");
+    for (const change of [{ submission_receipt: undefined }, { sessionId: "other" },
+      { stopReason: decision === "complete" ? "blocked" : "completed" },
+      ...[{ transaction_id: "other" }, { round_id: "other" }, { disposition: "accepted" },
+        { decision: "continue" }, { loop_stop_reason: "cancelled" }, { entered_history: false }]
+        .map(fields => ({ submission_receipt: { ...receipt, ...fields } }))])
+      assert.equal(await call(change), "invalid", JSON.stringify(change));
+  }
 });
 
 test("only a matching held update can refresh an invocation, even when the attempt began cold", async () => {

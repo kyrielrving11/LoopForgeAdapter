@@ -13,8 +13,8 @@ LoopForge 提供已提交事实与当前轮信息，Agent 负责判断和行动�
 - 单独安装的 LoopForge，或已构建的源码入口 `loopforge/dist/cli.js`。
 - 在目标工作区先直接运行 `claude`，完成认证、模型配置及工作区信任。
 
-需要提供 B5 控制协议的 LoopForge 4.2.0。此次 Windows 验证使用 Node.js 24.16.0、
-Claude Code 2.1.353 和本地模拟模型服务。Linux 和 macOS 尚需单独验证。
+请使用提供 `host_control_v3` 私有控制协议的 LoopForge 4.2.0。Windows 已使用 Node.js 24.16.0、
+Claude Code 2.1.353 和 2.1.358 配合本地模拟模型服务验证。Linux 和 macOS 尚需单独验证。
 请在目标系统执行 `npm ci` 安装原生 `node-pty` 依赖，并核对 Claude 安装包的版本要求。
 
 在 Linux 上，向适配器 CLI 单独发送 `SIGTERM` 会请求暂停，成功暂停后返回
@@ -94,8 +94,8 @@ loopforge-adapter start --workspace "C:\work\my-project" --loopforge-cli "C:\wor
 
 工作区必须存在。适配器与 LoopForge MCP 均使用该工作区；切换会话
 不会撤销或清理其中的修改。适配器不会决定完成条件，也不会代替
-Agent 编写轮次提交。LoopForge 字段含义以其实时工具 schema、提示词
-和 `guidanceId` 为准。
+Agent 编写轮次提交。模型根据实时工具 schema 和当前工作提示填写参数。宿主处理
+`guidanceId` 和提交句柄，模型无需查找或填写这些字段。
 
 核心和适配器需要配套升级。私有连接要求 `host_control_v3`，版本不匹配会在启动 Claude 前报错。
 
@@ -132,11 +132,19 @@ LoopForge 的 `same_invocation`（L1）和 `same_round_retry`（L0）都作为
 
 Dream 返回完整提示、转交人工答复或只用 `next` 补充指令时，`Held update` 可能保留原来的
 L2 标记。适配器核对操作、会话和轮次后，在当前 Claude 会话内更新提示。
-正常交轮会核对原轮次和提交回执。回滚则核对检查点、恢复结果和重做轮次。
+正常交轮会核对原轮次、事务、提交决定和请求的会话模式。完成或受阻也要核对对应的停止回执。
+回滚则核对检查点、恢复结果和重做轮次。
 
-Dream 写入成功时默认返回简短回执和新句柄。`no_effect` 保留原句柄，不带提示正文和投递模式。
-重复发送相同的人工答复只返回确认。遇到 `submission_handle_mismatch` 时，先查看
-`view="current"`，确认原操作仍适用后再提交。
+Dream 生效后通常返回简短回执，宿主在内部更新句柄。`no_effect` 保留原句柄，不带提示正文和投递模式。
+人工答复发布后，宿主会清除待答问题。回包丢失时先查会话记录，避免重复答复。
+每次明确传入 `currentUserInstruction` 都会新增一条转述，普通恢复时请省略该参数。
+
+| 看到的结果 | 下一步 |
+| --- | --- |
+| `submission_handle_mismatch` | 读取 `view="current"`，核对最新工作后再决定是否提交。 |
+| `submission_receipt.disposition="rejected"` | 读取 `view="current", select="restore"`，在同一轮修复。早先的 Dream 保留，本次评估和补丁未提交。 |
+| `outcome_unknown` 或未收到回包 | 查 `view="session"` 的 `last_submission`，再对照 `view="history"` 和外部回执。上一次已提交的记录可能早于本次尝试。 |
+| `stalled` | 当前执行者停止工作。检查保存的记录和工作区，保护新增改动后用原 loop ID 恢复。已有待执行回滚指令时，恢复会继续原指令，勿再次发起回滚。 |
 
 普通拒收在当前会话内修复。每次压缩恢复时，核心核对执行权、分支和当前工作快照，
 通常只提示所在轮次和可选查询入口。遇到撤回、重试、待复核记忆等情况才附相应提醒，无需固定查询。适配器原样转交。若核对失败或读取期间收到新请求，本次恢复会中止。
@@ -147,7 +155,11 @@ Dream 写入成功时默认返回简短回执和新句柄。`no_effect` 保留�
 加 `select="focus"` 查当前选中内容及更新，加 `select="handoff"` 查上轮作者报告。
 如需完整工作快照，加 `select="restore"`。操作依赖旧授权时，先用 `view="inputs", select="active"`
 核对有效范围、撤回和待核实的指令。后续读取可带上 `select="focus"` 返回的 `snapshotRef` 来核对版本。
-若返回 `cursor_expired`，请重新读取当前索引。
+例如要核对某条转述的原文，优先用接收回执的 `incoming.localRef`。也可用 `{"view":"inputs","select":"directory"}` 按接收顺序核对 `localRef`。多条输入可以有相同的 `origin`。
+用 `{"view":"inputs","select":"read","refs":["<localRef>"]}` 读取，换入实际引用。
+焦点文本可能去掉首尾空白。若有 `nextCursor`，保留原查询参数，增加或替换 `cursor`。
+按偏移顺序拼接同一行的 `fragment.json`，收到 `fragment.final=true` 后再解析。
+遇到 `cursor_expired` 时丢弃旧片段，重新获取需要的快照并从头读取。
 
 ### 可信宿主提供首份委托
 
@@ -243,7 +255,7 @@ session ID 以供后续恢复。
 ### 恢复待答问题
 
 原对话还在时，直接在对话中答复。若宿主已经退出，普通恢复会给出待答问题的
-`requestId`，以退出码 1 返回，保留原轮次。此时不会启动 Claude。
+`requestId`、轮次和尝试次数，以退出码 1 返回，保留原轮次。此时不会启动 Claude。
 在项目目录中用 `node $Core inspect $LoopId --round N --json` 查看对应轮次的原问题，
 将 `N` 换成轮次号。把实际编号和真实答复保存到项目外的 UTF-8 JSON 文件中。
 Vault 会保留答复，请勿填写密钥等敏感信息。

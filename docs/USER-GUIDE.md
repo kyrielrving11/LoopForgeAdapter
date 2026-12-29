@@ -9,10 +9,10 @@ without a learned profile or independent history store.
 
 Use Node.js >=18, an interactive terminal, a complete local Claude Code
 >=2.1.323 installation and a separately installed or built LoopForge runtime.
-Use LoopForge 4.2.0 with the B5 control protocol. Windows testing used
-Claude Code 2.1.353, Node.js 24.16.0 and a local scripted provider.
+Use LoopForge 4.2.0 with the `host_control_v3` control protocol. Windows testing used
+Claude Code 2.1.353 and 2.1.358, Node.js 24.16.0 and a local scripted provider.
 Run `npm ci` on each platform for native PTY support. Check the Node.js
-requirement of your Claude installer. Linux and macOS need separate B5 validation.
+requirement of your Claude installer. Linux and macOS need separate validation.
 
 On Linux, send SIGTERM to the adapter CLI itself to request a pause
 (exit 143 on successful pause). Allow time for LoopForge to respond.
@@ -156,7 +156,7 @@ fresh prompt refused with a transcript ID, retry without `--claude-session-id`.
 ### Answer a saved question
 
 In a live session, reply in the conversation. If the process exited, an
-ordinary resume reports the waiting request ID and exits with code 1 before
+ordinary resume reports the waiting request ID, round and attempt and exits with code 1 before
 Claude starts. In the project, review the matching question in
 `node $Core inspect $LoopId --round N --json` with the waiting round number.
 Store only the request ID and the actual answer in a UTF-8 JSON file outside
@@ -266,16 +266,23 @@ or call `invocationLost`. `fresh_invocation` (L2) withholds the old result and
 starts a clean Claude session. In `reuse` mode, `/clear` creates that session
 inside the same PTY. A full Dream, an operator answer or an instruction-only
 `next` can retain the original L2 label. The adapter verifies the operation
-and the held round, then refreshes the current prompt in place. An identical
-answer to an already answered request only acknowledges the request.
-After `submission_handle_mismatch`, inspect `view="current"` for changed inputs
-before deciding whether the intended action still applies.
+and the held round, then refreshes the current prompt in place. Once the
+answer is published the host clears the pending question. Check session
+records before replying again. Each accepted `currentUserInstruction` is
+a separate input even if the text repeats. Omit it on an ordinary resume.
+
+| Result | Next action |
+| --- | --- |
+| `submission_handle_mismatch` | Inspect `view="current"` for changes before deciding whether the action still applies. |
+| `submission_receipt.disposition="rejected"` | Read `view="current", select="restore"` and repair this round. Earlier Dreams survive. The rejected evaluation and patch do not commit. |
+| `outcome_unknown` or a lost reply | Compare `last_submission` in `view="session"` with `view="history"` and external receipts. The last commit may predate this attempt. |
+| `stalled` | The current host retires. Inspect saved work, protect any intervening changes, then resume by the same loop ID. A pending rollback continues on resume. Do not submit it again. |
 
 Use `loopforge_status({})` for the current index. Hosted Dream takes
 `memory_patch` and optional `delivery`. An upsert needs only text for a new note.
 Use the returned ID to edit it or mark it with `revisit: [{id, op: "mark"}]`. The host binds the
 held version at admission and refuses a queued write if that version changes.
-An applied MCP Dream defaults to a short receipt and new handle.
+An applied MCP Dream defaults to a short receipt. The host adopts the new handle privately.
 A `no_effect` result keeps the same handle without a prompt or delivery mode.
 Use `delivery="full"` for an explicit refresh. Inspect the actual result because the core
 can fall back to full delivery. After compaction the adapter requests one private read.
@@ -286,7 +293,14 @@ Ordinary work gets one line. Continue directly or look up details if needed. Use
 updates and `select="restore"` only when you need the full snapshot.
 Use `select="handoff"` for the direct predecessor's report when available.
 To pin a read, use the `snapshotRef` returned with `select="focus"`.
-If it expires, read that view again. Use `section="revisit"` to read marked entries.
+To check exact whitespace, use `incoming.localRef` from the intake receipt
+or check the receipt order in `{"view":"inputs","select":"directory"}`.
+Several inputs can share an origin. Substitute the exact reference in
+`{"view":"inputs","select":"read","refs":["<localRef>"]}`.
+Keep the query unchanged and pass `cursor=nextCursor` while present. Join
+each row's `fragment.json` strings in offset order through `fragment.final=true`,
+then parse once. On `cursor_expired` discard partial rows, refresh any snapshot
+and start the query again. Use `view="memory", section="revisit"` to read marked entries.
 Check withdrawn or unresolved inputs before acting. A mismatch stops recovery.
 Compression keeps the current invocation, round and attempt.
 

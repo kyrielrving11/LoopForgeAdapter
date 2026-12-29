@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { LifecycleLog } from "./lifecycle-log.js";
 import { singleObject } from "./mcp/bridge.js";
 import { spawnSync } from "node:child_process";
@@ -409,6 +409,9 @@ export async function runAdapter(parsed: AdapterCliOptions,
     ...(parsed.claudeSessionId === undefined ? {} : { resumeSessionId: parsed.claudeSessionId }),
     ...(parsed.mcpConfigPath === undefined ? {} : { mcpConfigPath: parsed.mcpConfigPath }),
     onTerminalResult: result => { terminal = true; printResult(result); },
+    onInactiveResult: status => {
+      process.stderr.write(`LoopForge session ${status}. Inspect saved work before resuming. Do not resubmit the last action.\n`);
+    },
     ...(log ? { onAudit: event => log.audit(event) } : {}),
   });
   let interrupt: Promise<number> | undefined;
@@ -476,7 +479,10 @@ export async function runAdapter(parsed: AdapterCliOptions,
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Node resolves the module URL through npm bin links and Windows junctions.
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
+const modulePath = fileURLToPath(import.meta.url);
+if (invokedPath === modulePath || (existsSync(invokedPath) && realpathSync(invokedPath) === modulePath)) {
   void run().then((code) => { process.exitCode = code; }).catch((error: unknown) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;
