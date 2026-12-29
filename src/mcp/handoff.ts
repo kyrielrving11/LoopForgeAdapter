@@ -153,6 +153,12 @@ export class Handoff {
       confirmed: (handle: InvocationHandle) => activated === handle && !this.hasQueuedInput };
   }
 
+  async compact(handle: InvocationHandle): Promise<string> {
+    const { notice } = await this.send({ action: "compact", instance: instance(handle) });
+    if (typeof notice !== "string" || !notice.trim()) throw new Error("Missing compact notice");
+    return notice;
+  }
+
   async verify(handle: InvocationHandle): Promise<void> {
     const state = (await this.send({ action: "inspect" })).control as Control;
     if (!this.control || state?.phase !== "active" || !isDeepStrictEqual(state, this.control) ||

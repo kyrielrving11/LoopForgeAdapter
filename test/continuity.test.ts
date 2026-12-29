@@ -71,7 +71,7 @@ test("only an active peer with negotiated continuation receives private evidence
       if (id === undefined) return;
       const result = method === "initialize"
         ? { capabilities: {experimental: {"loopforge/context": {
-            confirmation:"host_control_v1", continuation:process.argv[1]
+            confirmation:process.argv[1] === "legacy" ? "host_control_v1" : "host_control_v2", continuation:process.argv[1]
           }}} }
         : method === "loopforge/host"
         ? { control: { phase: params.action === "release" ? "released" : "active",
@@ -80,13 +80,17 @@ test("only an active peer with negotiated continuation receives private evidence
       console.log(JSON.stringify({ jsonrpc:"2.0", id, result }));
     });
   `;
-  for (const mode of ["plain", "unknown", "native_receipt_v1"]) {
+  for (const mode of ["plain", "legacy", "unknown", "native_receipt_v1"]) {
     const client = new StdioMcpClient({ command: process.execPath, args: ["-e", program, mode] });
     const check = async (name: string, expected: string | null) => {
       const args = { retainedPrompt: "model-input" };
       assert.deepEqual(await client.callTool(name, args, digest), { content: [], observed: expected, args });
     };
     try {
+      if (mode === "legacy") {
+        await assert.rejects(client.enableHosting(), /host control v2 required/);
+        continue;
+      }
       if (mode !== "plain") await client.enableHosting();
       await check("loopforge_next", null);
       if (mode === "plain") continue;

@@ -65,6 +65,10 @@ From the adapter checkout, `npm install -g .` makes `loopforge-adapter` availabl
 command. This repository is prepared for source installation; it does not
 assert that `loopforge-adapter` is published on npm.
 
+Use matching LoopForge and adapter builds. The private connection requires
+`host_control_v2` for bound Dream and compact recovery. A mismatch stops
+startup before Claude runs.
+
 ## Work tools
 
 Claude uses `loopforge_status` for reads, `loopforge_next` to submit,
@@ -95,7 +99,7 @@ or an instruction-only update refreshes the active session in place.
 An accepted successor requires the matching commit receipt. A checkpoint
 redo requires a verified restore of the requested target. Rejection count
 never forces a new session. Choose a fresh successor with `continue` and `next_context="fresh_invocation"`.
-Each native compact event reads a fresh work index. The adapter returns the
+Each native compact event triggers one private read. LoopForge returns the
 round, attempt, relevant notices and lookup routes. The review count points to
 `view="memory"` with `section="revisit"` when applicable.
 Use `view="current"` with
@@ -121,11 +125,10 @@ compaction, a new complete delivery must be observed before shortening
 resumes. The agent can use `view="inputs", select="read"` to open an
 `unchanged` reference or inspect the live `deliveryRef` in Explain.
 
-Recovery checks the live handle, round, attempt and canonical
-`workDeliveryRef` on both sides of the paged read. A different delivery,
-an orientation-only response or a queued trusted revision blocks stale
-recovery. The adapter also checks for withdrawals, unresolved originals
-and memory before passing the snapshot to the host. Reference material and
+The core checks the execution owner, lease and exact saved work before
+compiling recovery from the same index as `view="current"`. A pending
+trusted revision blocks release. The adapter passes the verified notice
+unchanged, without fetching or joining public pages. Reference material and
 parts marked `inactiveBy` remain readable for review. Read current work
 again after intake completes.
 

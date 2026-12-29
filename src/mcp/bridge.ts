@@ -24,14 +24,13 @@ export interface LoopForgeMcpClient {
 
 export type Handle = { sessionId: string; roundId: string; transactionId: string };
 
+type Prompt = Extract<LoopForgeResultClassification, { kind: "prompt" }>;
+
+/** One transport decision per reply. Inline updates never require a new host. */
 export type BridgeCallResult =
-  | { kind: "dream_effect"; handle: Handle; result: McpToolResult }
-  | { kind: "forward"; classification?: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
-  | { kind: "same_invocation"; classification: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
-  | { kind: "same_round_retry"; classification: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
-  | { kind: "fresh_invocation"; classification: Extract<LoopForgeResultClassification, { kind: "prompt" }>; result: McpToolResult }
+  | { kind: "forward"; handle?: Handle; classification?: Prompt; result: McpToolResult }
+  | { kind: "fresh_invocation"; cause: "successor" | "redo"; previous: Handle; classification: Prompt; result: McpToolResult }
   | Extract<LoopForgeResultClassification, { kind: "terminal" | "inactive" }>
-  | { kind: "error"; result: McpToolResult }
   | { kind: "invalid"; reason: string; unconfirmedHandoff?: boolean; result: McpToolResult };
 
 export function isHandle(value: unknown): value is Handle {
@@ -50,7 +49,7 @@ function heldVersion(previous: unknown, current: unknown): current is Handle {
 
 /** Bind the accepted record to the exact submitted attempt. A valid L2
  * header alone cannot authorize retiring the current conversation. */
-export function verifiedSuccessor(previous: Handle, metadata: Record<string, unknown>):
+function verifiedSuccessor(previous: Handle, metadata: Record<string, unknown>):
     metadata is Record<string, unknown> & { submissionHandle: Handle } {
   const { submissionHandle: next, submission_receipt: receipt, contextReason } = metadata;
   return (contextReason === "agent_requested" || contextReason === "agent_continuation") &&
@@ -144,7 +143,7 @@ export class LoopForgeMcpBridge {
           return invalid();
         const changed = previous.transactionId !== current.transactionId;
         if (changed && dream && isRecord(effect) && effect.delivery === "effect" && effect.applied === true)
-          return { kind: "dream_effect", handle: current, result };
+          return { kind: "forward", handle: current, result };
         const unchanged = dream && isRecord(effect) && effect.applied === false && effect.reason === "no_effect" &&
           effect.delivery === undefined;
         const duplicate = answer && typeof receipt.answeredRequestId === "string" && receipt.answeredRequestId === args.requestId;
@@ -153,35 +152,26 @@ export class LoopForgeMcpBridge {
     }
 
     const classification = classifyLoopForgeNextResult(result);
-    if (classification.kind === "prompt") {
-      const metadata = classification.metadata;
-      const { submissionHandle: current, dream: outcome } = metadata;
-      const handoff = !dream && !answer && !relay && metadata.contextMode === "fresh_invocation";
-      if (!isHandle(previous) || metadata.ok !== true ||
-          (metadata.sessionId !== undefined && metadata.sessionId !== previous.sessionId)) return invalid(handoff);
-      // An in-place edit retains the boundary that began the attempt, even L2.
-      if (dream || answer || relay) {
-        if (metadata.submission_receipt !== undefined || metadata.recovery !== undefined ||
-            !heldVersion(previous, current)) return invalid();
-        if (dream && (previous.transactionId === current.transactionId || !isRecord(outcome) ||
-            outcome.delivery !== "full" || outcome.applied !== true)) return invalid();
-        return { kind: "forward", classification, result };
-      }
-      if (!verifiedTransition(previous, args, metadata)) return invalid(handoff);
-    } else if ((dream || answer || relay) && classification.kind !== "error") return invalid();
+    const inline = dream || answer || relay;
+    if (classification.kind === "error") return { kind: "forward", result };
+    if (classification.kind !== "prompt") return inline ? invalid() : classification;
 
-    switch (classification.kind) {
-      case "prompt": {
-        switch (classification.metadata.contextMode) {
-          case "same_invocation": return { kind: "same_invocation", classification, result };
-          case "same_round_retry": return { kind: "same_round_retry", classification, result };
-          case "fresh_invocation": return { kind: "fresh_invocation", classification, result };
-        }
-      }
-      case "inactive":
-      case "terminal": return classification;
-      case "error": return { kind: "error", result };
-      case "invalid": return { kind: "invalid", reason: classification.reason, result };
-    }
+    const { metadata } = classification;
+    const { submissionHandle: current, dream: outcome } = metadata;
+    const fresh = !inline && metadata.contextMode === "fresh_invocation";
+    if (!isHandle(previous) || !isHandle(current) || metadata.ok !== true ||
+        (metadata.sessionId !== undefined && metadata.sessionId !== previous.sessionId)) return invalid(fresh);
+
+    // A held edit can carry the original L2 header. Only a verified transition
+    // can replace a conversation. Check once, before handing it to the host.
+    if (inline) {
+      if (metadata.submission_receipt !== undefined || metadata.recovery !== undefined ||
+          !heldVersion(previous, current)) return invalid();
+      if (dream && (previous.transactionId === current.transactionId || !isRecord(outcome) ||
+          outcome.delivery !== "full" || outcome.applied !== true)) return invalid();
+    } else if (!verifiedTransition(previous, args, metadata)) return invalid(fresh);
+    if (fresh) return { kind: "fresh_invocation", cause: args.recovery === undefined ? "successor" : "redo",
+      previous, classification, result };
+    return { kind: "forward", handle: current, classification, result };
   }
 }

@@ -144,21 +144,20 @@ during normal shutdown. Abrupt termination may leave
 temporary files. Claude and external services retain their own storage
 behavior; the adapter does not copy or replay their transcripts.
 
-Each native compact event checks the active supervisor, native session,
-workspace and live handle. The adapter reads the default `current` index on
-one visible branch and snapshot, checks complete coverage and verifies the
-handle and owner again. The branch, held ID, round, attempt and
-`work.deliveryRef` must match both live
-handle reads, including the canonical `workDeliveryRef` when a shorter
-prompt was last sent. A queued input invalidates a recovery in progress
-before the core can rotate its handle. The next read uses the revised work.
-A changed version, unsupported view or missing fragment stops recovery.
-An effect-only Dream updates the expected handle. The host binds a fresh
-`setCompactReader` callback at each change of work version. It cannot use a
-cached prompt as the hook reply. The hook formats a position, counts and
-conditional read routes from an allowlist. A review count links to marked entries. Full input text, summaries, notes,
-command results and unknown fields stay out of its reply. The model can
-request a complete snapshot with `view="current", select="restore"`.
+Each native compact event checks the active invocation, native session and
+workspace. The reader installed by `bindWork` sends one private
+`loopforge/host` request with `action="compact"`. LoopForge checks the
+instance, generation, lease and held version against the current saved
+snapshot. It compiles positions, counts and lookup routes from the same
+projection used by `view="current"`. A queued input or changed invocation
+blocks delivery. No public pages, cached prompt or source bodies enter
+the hook. The model can still request `view="current", select="restore"`.
+
+The hosted Dream schema takes `memory_patch` and optional `delivery`.
+The supervisor pins the held version before queueing, rejects supplied
+handles and invalidates delayed admissions when work changes. The core
+still checks the exact handle. A short applied receipt rotates the reader.
+A refused or uncertain request is never replayed automatically.
 
 The supervised MCP connection supplies work instructions for the tools the
 model can call. The supervisor owns startup and resume. The stdio client
@@ -180,7 +179,8 @@ never activates the retired executor or submits a round.
 
 ## Controlled handoff
 
-The supervisor starts a private stdio peer and negotiates `host_control_v1`.
+The supervisor starts a private stdio peer and negotiates `host_control_v2`.
+Other revisions are rejected before starting Claude.
 The control credential, generation and execution identity travel outside
 model tool arguments. A committed fresh successor or a verified recovery can replace a conversation. The supervisor freezes execution and checks the
 current transaction. The core persists the operation and prepares the L2

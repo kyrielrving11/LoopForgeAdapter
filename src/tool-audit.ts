@@ -34,8 +34,8 @@ export class ToolObserver {
   constructor(private readonly emit: (event: ToolAudit) => void) {}
 
   async observe<T>(origin: ToolAudit["origin"], currentSessionHash: string, name: string,
-      args: Record<string, unknown>, run: () => Promise<T>, response: (value: T) => McpToolResult): Promise<T> {
-    const tool = label(name, AGENT_TOOLS);
+      args: Record<string, unknown>, run: () => Promise<T>, response: (value: T) => McpToolResult | string): Promise<T> {
+    const tool = origin === "compact" ? "loopforge/host" : label(name, AGENT_TOOLS);
     const view = tool === "loopforge_status"
       ? args.view === undefined ? "omitted" : label(args.view, views) : undefined;
     const event: ToolAudit = {
@@ -59,9 +59,9 @@ export class ToolObserver {
       throw error;
     }
     const result = response(value);
-    const textUtf8Bytes = Array.isArray(result.content) ? result.content.reduce((total, block) =>
+    const textUtf8Bytes = typeof result === "string" ? Buffer.byteLength(result) : Array.isArray(result.content) ? result.content.reduce((total, block) =>
       total + (block?.type === "text" && typeof block.text === "string" ? Buffer.byteLength(block.text) : 0), 0) : undefined;
-    this.emit({ ...event, type: "tool_result", outcome: result.isError ? "error" : "returned",
+    this.emit({ ...event, type: "tool_result", outcome: typeof result !== "string" && result.isError ? "error" : "returned",
       ...(textUtf8Bytes === undefined ? {} : { textUtf8Bytes }), durationMs: performance.now() - start });
     return value;
   }

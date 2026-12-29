@@ -180,8 +180,8 @@ export class StdioMcpClient implements LoopForgeMcpClient {
     this.staticTools = caps?.tools?.listChanged === false;
     if (this.channel) {
       const context = caps?.experimental?.["loopforge/context"];
-      if (context?.confirmation !== "host_control_v1")
-        throw new Error("Missing LoopForge host control v1");
+      if (context?.confirmation !== "host_control_v2")
+        throw new Error("LoopForge host control v2 required for bound Dream and compact recovery. Update the core and adapter together.");
       this.nativeReceipts = context.continuation === "native_receipt_v1";
     }
     this.instructions = typeof initialized.instructions === "string" ? initialized.instructions : undefined;

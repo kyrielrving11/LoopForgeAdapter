@@ -312,8 +312,8 @@ test("independent reads, compaction and committed successors remain distinguisha
     assert.equal(await supervisor.pause({ invocation: first, event: { type: "turn_ended", reason: "response_completed" } }), undefined);
     assert.ok(supervisor.activeInvocation && supervisor.activeInvocation !== first);
     const results = events.filter(e => e.type === "tool_result");
-    assert.deepEqual(results.filter(e => e.origin === "compact").map(e => e.view),
-      ["handle", "current", "handle", "handle", "current", "handle"]);
+    assert.deepEqual(results.filter(e => e.origin === "compact").map(e => e.tool),
+      ["loopforge/host", "loopforge/host"]);
     assert.deepEqual(results.filter(e => e.origin === "agent").map(e => e.tool),
       ["loopforge_dream", "loopforge_status", "loopforge_next"]);
     assert.equal(results.find(e => e.view === "memory")?.section, "directory");
@@ -683,16 +683,44 @@ for (const outcome of ["accepted", "refused", "unknown"] as const) test(
     } finally { await close(); }
   });
 
+test("compact uses one private read, with no fallback to public pages or a cached prompt", options, async () => {
+  const { host, loopId, core, supervisor, dream, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Private original" });
+    const stale = host.compact!;
+    await dream({ upsert: [{ id: "private", text: "Private memory" }] });
+    const current = host.compact!;
+    await assert.rejects(stale(), /inactive invocation/);
+    const send = core.hostRequest.bind(core);
+    const call = core.callTool.bind(core);
+    const requests: unknown[] = [];
+    core.callTool = async (...args) => { requests.push(args[0]); return call(...args); };
+    core.hostRequest = async args => { requests.push(args.action); return send(args); };
+    const notice = await current();
+    assert.deepEqual(requests, ["compact"]);
+    assert.match(notice, /view=handle.*[\s\S]*select=draft/);
+    assert.doesNotMatch(notice, /Private original|Private memory/);
+    for (const notice of [null, " ", { prompt: "cached" }]) {
+      core.hostRequest = async args => args.action === "compact" ? { notice } : send(args);
+      await assert.rejects(current(), /Missing compact notice/);
+    }
+    core.hostRequest = async args => args.action === "compact" ? send({ ...args, generation: -1 }) : send(args);
+    await assert.rejects(current(), /compact recovery/);
+    assert.deepEqual(requests, ["compact"]);
+    assert.equal(host.starts.length, 1);
+  } finally { await close(); }
+});
+
 test("a withdrawal queued during a compact read prevents release of the superseded work", options, async () => {
   const { host, loopId, supervisor, core, close } = setup();
   try {
     await supervisor.start({ loopId, task: "Recheck the permission after compaction." });
     await supervisor.receiveRequest(order, 1);
-    const read = core.callTool.bind(core);
+    const read = core.hostRequest.bind(core);
     let revision: Promise<unknown> | undefined;
-    core.callTool = async (name, args, receipt) => {
-      const result = await read(name, args, receipt);
-      if (!revision && name === "loopforge_status" && args.view === "current") {
+    core.hostRequest = async args => {
+      const result = await read(args);
+      if (!revision && args.action === "compact") {
         revision = supervisor.receiveRequest(withdrawal, 2);
         void revision.catch(() => undefined);
       }

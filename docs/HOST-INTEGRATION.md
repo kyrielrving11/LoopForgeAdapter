@@ -35,14 +35,15 @@ disconnect or reset its internal state.
 `providerCacheTelemetry` is false: no provider cache metric is collected.
 
 On startup, resume or replacement, the `SessionStart` hook returns a
-fixed host-boundary note. The compact hook calls the active `setCompactReader`
-callback for a verified work index. Each read requires matching handles,
-a consistent snapshot and a live execution owner. An absent reader blocks
+fixed host-boundary note. The compact hook uses the reader installed by `bindWork`.
+It sends a private `loopforge/host` request with `action="compact"` and returns
+the core's exact notice. Each read requires a live execution owner, matching
+held version and consistent saved snapshot. An absent reader blocks
 the hook. Startup prompts cannot serve as a recovery response.
 The note tells Claude whether the previous transcript is available. On
 startup and clear, it also identifies the initial delivery as prompt text
 only. The opening and live MCP schema explain how to fetch the handle.
-The adapter never infers a handle. The supervisor keeps routing metadata
+The supervisor pins hosted Dream to the held version on admission. It keeps routing metadata
 private. Stable hook context prevents
 submission handles, session IDs, guidance and arbitrary extension fields from
 becoming a second model-facing source.

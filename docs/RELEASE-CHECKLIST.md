@@ -51,9 +51,10 @@ Check startup and compaction separately.
 - At startup, resume and replacement, the `SessionStart` note excludes handles,
   IDs, guidance, round facts and changing boundary labels. The supervisor keeps
   the structured metadata needed for routing.
-- On compact, verify that the hook receives a fresh index without task or memory bodies and that the
-  handle and execution owner match before and after the read. Check a second
-  compact after a Dream or trusted withdrawal. Refuse changed snapshots.
+- Check that hosted Dream omits the handle and rejects an injected or stale write.
+- On compact, verify one private read and no public pages. Require a live owner,
+  a matching version and a notice without task or memory bodies. Repeat after
+  a Dream or withdrawal. Block if an input arrives during the read.
 - Check that lifecycle actions and the private control channel stay outside the model's tools.
   New trusted requests arrive in place. Only a committed fresh successor or actual recovery switches contexts.
 

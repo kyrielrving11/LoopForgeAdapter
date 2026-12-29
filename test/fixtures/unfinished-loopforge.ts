@@ -9,7 +9,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
   const request = JSON.parse(line);
   if (request.id === undefined) return;
   let result: unknown = {};
-  if (request.method === "initialize") result = { protocolVersion: request.params.protocolVersion, capabilities: { tools: {}, experimental: { "loopforge/context": { confirmation: "host_control_v1" } } }, serverInfo: { name: "test-only", version: "1" } };
+  if (request.method === "initialize") result = { protocolVersion: request.params.protocolVersion, capabilities: { tools: {}, experimental: { "loopforge/context": { confirmation: "host_control_v2" } } }, serverInfo: { name: "test-only", version: "1" } };
   if (request.method === "loopforge/host") result = await peer.hostRequest(request.params);
   if (request.method === "tools/list") result = { tools: [{ name: "loopforge_next", description: "Submit current work", inputSchema: { type: "object", properties: {} } }] };
   if (request.method === "tools/call") {

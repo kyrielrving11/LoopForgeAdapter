@@ -416,9 +416,8 @@ export class ClaudeRuntime {
             this.retiring || this.exited || this.expected || this.delivery) {
           return block("Cannot confirm the current LoopForge work after compaction");
         }
-        const additionalContext = "LoopForge compact recovery. Read loopforge_status(loopId, view=handle) before writing.\n" + notice;
-        invocation.push({ type: "compact", sequence, phase: "prepared", contextUtf8Bytes: Buffer.byteLength(additionalContext) });
-        return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } };
+        invocation.push({ type: "compact", sequence, phase: "prepared", contextUtf8Bytes: Buffer.byteLength(notice) });
+        return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: notice } };
       }
       const valid = correctWorkspace && expected && event.source === expected.source &&
         (expected.source === "startup" ||

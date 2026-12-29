@@ -411,8 +411,7 @@ test("compact SessionStart requires a live reader and never replays the initial 
     const compact = await event("SessionStart", "native", { source: "compact" });
     const context = ((compact.hookSpecificOutput as Record<string, unknown> | undefined)?.additionalContext as string | undefined) ?? "";
     assert.ok(!context.includes(prompt));
-    assert.ok(context.includes("work index"));
-    assert.match(context, /view=handle/);
+    assert.equal(context, "work index");
     assert.ok(!context.includes("private-loop-id"));
     let reads = 0;
     driver.bindWork(invocation, async () => { reads++; return "current Dream revision"; });

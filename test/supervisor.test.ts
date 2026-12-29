@@ -152,7 +152,7 @@ test("Supervisor passes live MCP instructions into the Claude bridge", async () 
   }
 }));
 
-test("Supervisor refreshes the held prompt after a same-invocation result", async () => tempWorkspace(async (workspace) => {
+test("uncontrolled clients cannot synthesize private compact recovery from public reads", async () => tempWorkspace(async (workspace) => {
   const host = new FakeHost();
   const loopforge = new FakeLoopForge([prompt("first", "fresh_invocation"), prompt("current", "same_invocation")]);
   const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
@@ -160,9 +160,8 @@ test("Supervisor refreshes the held prompt after a same-invocation result", asyn
     const invocation = await supervisor.start({ task: "do work" });
     assert.ok(invocation);
     await supervisor.handleAgentToolCall("loopforge_next", { submissionHandle: initialHandle, evaluation: { next_context: "same_invocation" } });
-    assert.equal(host.compactReaders.length, 2);
-    assert.equal(typeof host.compactReaders.at(-1)?.read, "function");
-    assert.notEqual(host.compactReaders[0]?.read, host.compactReaders[1]?.read);
+    assert.equal(host.compactReaders.length, 0);
+    assert.equal(supervisor.activeInvocation, invocation);
   } finally {
     await supervisor.stop();
   }
@@ -555,53 +554,6 @@ test("Supervisor forwards no LoopForge call while execution is busy and rejects 
   } finally { await supervisor.stop(); }
 }));
 
-for (const mode of ["held", "changed", "paused", "mismatch", "retired"] as const) {
-  test(`effect-only Dream defers exact prompt recovery until compact (${mode})`, () => tempWorkspace(async workspace => {
-    const host = new FakeHost();
-    const loopId = "branch", sessionId = "session";
-    const original = { sessionId, roundId: "r1", transactionId: "first" };
-    const current = { ...original, transactionId: "dream" };
-    const json = (data: object) => ({ type: "text", text: JSON.stringify({ ok: true, loopId, sessionId, ...data }) });
-    const held = (text: string, submissionHandle: typeof original) => ({ content: [
-      { type: "text", text }, json({ contextMode: "fresh_invocation", contextReason: "first_round", submissionHandle }),
-    ] });
-    const receipt = { content: [json({ dream: { delivery: "effect", applied: true }, submissionHandle: current })] };
-    const version = { round: 1, attempt: 1 };
-    const pointer = { view: "handle", ...version, heldId: "h", branchId: "b", workDeliveryRef: "a".repeat(64) };
-    const loopforge = new FakeLoopForge([
-      held("old", original), receipt,
-      { content: [json({ ...pointer, status: mode === "paused" ? "paused" : "running", submissionHandle: mode === "changed" ? original : current })] },
-      { content: [json({ view: "current", version: 3, purpose: "read", event: "read", scope: "visible_branch",
-        snapshotRef: "a".repeat(64), branchId: "b", gaps: [], coverage: "complete", items: [{ heldId: "h",
-          status: "running", ...version, work: { forOrientationOnly: true, deliveryRef: pointer.workDeliveryRef,
-            selected: 0, updated: 0, continuingParts: 0, revalidationParts: 0, hardConstraints: 0,
-            withdrawals: 0, unresolved: 0, retired: 0, scoped: false, relay: false, answers: 0, handoff: false,
-            retryPending: false, restored: false, heldDreams: 1, memoryEntries: 1, markedForReview: 0,
-            read: { restore: { loopId, view: "current", select: "restore" },
-      select: ["task", "focus", "handoff", "draft"], views: ["inputs", "memory", "history"] } } }] })] },
-      { content: [json({ ...pointer, status: "running", submissionHandle: mode === "mismatch" ? original : current })] },
-    ]);
-    const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace });
-    try {
-      await supervisor.start({ task: "hold" });
-      const route = await supervisor.handleAgentToolCall("loopforge_dream", { submissionHandle: original, delivery: "effect" });
-      assert.equal(route.kind, "deliver");
-      assert.equal(route.result, receipt);
-      assert.deepEqual(loopforge.calls, ["loopforge_start", "loopforge_dream"]);
-      const resolve = host.compactReaders.at(-1)?.read;
-      assert.ok(typeof resolve === "function");
-      if (mode === "retired") await supervisor.stop();
-      if (mode === "held") assert.match(await resolve(), /select=draft/);
-      else await assert.rejects(resolve());
-      assert.equal(host.starts.length, 1);
-      assert.deepEqual(loopforge.arguments.slice(2), mode === "retired" ? [] : [
-        { loopId, view: "handle" },
-        ...(mode === "held" || mode === "mismatch" ? [{ loopId, view: "current" }, { loopId, view: "handle" }] : []),
-      ]);
-    } finally { await supervisor.stop(); }
-  }));
-}
-
 test("Supervisor refreshes held L2 prompts without consuming a second fresh boundary", async () => tempWorkspace(async (workspace) => {
   const host = new FakeHost();
   const submissionHandle = { sessionId: "s", roundId: "r", transactionId: "t" };
@@ -630,9 +582,7 @@ test("Supervisor refreshes held L2 prompts without consuming a second fresh boun
       const route = await supervisor.handleAgentToolCall(name, args);
       assert.equal(route.kind, "deliver");
       if (route.kind === "deliver") assert.equal(route.result, updates[i]);
-      assert.equal(host.compactReaders.at(-1)?.invocation, first);
-      assert.equal(host.compactReaders.length, i + 2);
-      assert.notEqual(host.compactReaders.at(-1)?.read, host.compactReaders.at(-2)?.read);
+      assert.equal(supervisor.activeInvocation, first);
     }
     assert.equal(host.starts.length, 1);
     assert.equal(host.stops.length, 0);

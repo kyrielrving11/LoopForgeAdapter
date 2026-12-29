@@ -36,7 +36,12 @@ test("the bridge verifies retry, same-invocation and fresh transitions against t
   for (const mode of ["same_round_retry", "same_invocation", "fresh_invocation"] as const) {
     const metadata = transition(mode);
     const decision = await call(metadata);
-    assert.equal(decision.kind, mode);
+    assert.equal(decision.kind, mode === "fresh_invocation" ? mode : "forward");
+    if (decision.kind === "forward") assert.deepEqual(decision.handle, metadata.submissionHandle);
+    if (decision.kind === "fresh_invocation") {
+      assert.equal(decision.cause, "successor");
+      assert.deepEqual(decision.previous, held);
+    }
     if ("classification" in decision) assert.equal(decision.classification?.prompt, "work");
     assert.equal((await call(metadata, {})).kind, "invalid");
     for (const change of [{ round_id: "other" }, { record: "rollback_directive" }, { disposition: "stopped" }]) {
@@ -135,5 +140,7 @@ test("a no-op keeps the handle and a write rotates it", async () => {
   assert.equal((await call(noop, rotated)).kind, "invalid");
   assert.equal((await call({ ...noop, delivery: "full" }, submissionHandle)).kind, "invalid");
   assert.equal((await call(applied, submissionHandle)).kind, "invalid");
-  assert.equal((await call(applied, rotated)).kind, "dream_effect");
+  const updated = await call(applied, rotated);
+  assert.equal(updated.kind, "forward");
+  assert.deepEqual(updated.handle, rotated);
 });

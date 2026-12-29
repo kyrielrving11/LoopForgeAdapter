@@ -275,8 +275,9 @@ held version at admission and refuses a queued Dream if that version changes.
 An applied MCP Dream defaults to a short receipt and new handle.
 A `no_effect` result keeps the same handle without a prompt or delivery mode.
 Use `delivery="full"` for an explicit refresh. Inspect the actual result because the core
-can fall back to full delivery. If Claude compacts the conversation, the
-adapter reads the latest `view="current"` index between matching handle reads.
+can fall back to full delivery. After compaction the adapter requests one private read.
+LoopForge checks the live version and owner against saved work and compiles
+the notice from the same index as `view="current"`.
 Each event gets an updated position, notices and read routes. Use
 `select="task"` to review acceptance and constraints, `select="focus"` to locate
 updates and `select="restore"` only when you need the full snapshot.
@@ -307,7 +308,7 @@ with one warning. Treat gaps as missing observations.
 |---|---|
 | `compaction` | Native PostCompact with auto, manual or unknown trigger. Auto can include idle compaction. |
 | `compact` | SessionStart recovery observed, prepared or blocked. Pair by session hash and sequence. Prepared only means the hook response was built. |
-| `tool_call` and `tool_result` | Pair by call number. Origin agent identifies the agent entry point. Origin compact identifies recovery reads. Only enumerated selectors, flags, timings and response text byte counts are recorded. |
+| `tool_call` and `tool_result` | Pair by call number. Origin agent identifies the agent entry point. Origin compact identifies a private `loopforge/host` read. Only enumerated selectors, flags, timings and response text byte counts are recorded. |
 | `handoff_result` and `next_result` | Confirmed controlled handoff and actual opening digest versus next routing. A single transition may produce both. |
 | `turn_waiting`, `turn_ended`, `pause_result` | Outstanding work, actionable turn end and pause outcome. An unconfirmed work identity prevents a clean-drain inference. |
 

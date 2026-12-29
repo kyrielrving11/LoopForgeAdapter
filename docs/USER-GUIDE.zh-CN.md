@@ -97,11 +97,13 @@ loopforge-adapter start --workspace "C:\work\my-project" --loopforge-cli "C:\wor
 Agent 编写轮次提交。LoopForge 字段含义以其实时工具 schema、提示词
 和 `guidanceId` 为准。
 
-首次启动和切换会话时，适配器给模型固定的宿主说明和核心生成的工作提示。初始提示可以不带 `submissionHandle`。模型可用提示中的 `loopId` 调用 `loopforge_status(loopId, view="handle")`，写入时原样带回当前句柄。适配器管理启动、暂停、恢复和停止。任务中的普通聊天与 `--current-user-instruction` 均不能自行签发可信请求身份。
+核心和适配器需要配套升级。私有连接要求 `host_control_v2`，版本不匹配会在启动 Claude 前报错。
+
+首次启动和切换会话时，适配器给模型固定的宿主说明和核心生成的工作提示。初始提示可以不带 `submissionHandle`。模型可用提示中的 `loopId` 调用 `loopforge_status(loopId, view="handle")`，需要显式句柄的工具原样带回该值，受控 Dream 由宿主绑定。适配器管理启动、暂停、恢复和停止。任务中的普通聊天与 `--current-user-instruction` 均不能自行签发可信请求身份。
 
 | 情况 | 应当怎样继续 |
 | --- | --- |
-| 对话刚被压缩 | 适配器读取 `current` 轻量索引，前后核对句柄和执行者。轮次、尝试和会话都不变。 |
+| 对话刚被压缩 | 宿主发起一次私有读取，核心核对持有版本和执行者后生成提示。轮次、尝试和会话都不变。 |
 | 希望用干净会话接手后续工作 | 交轮时使用 `continue` 并选择 `next_context="fresh_invocation"`。 |
 | 阶段工作已完成，整体任务未完成 | 由模型在 `continue` 中选择下一轮是否沿用对话。选择 `fresh_invocation` 才要求下一轮重开。 |
 | 等待可以补充的人工信息 | 有答复通道时可用 `loopforge_operator_assist` 暂停并接收答复。`blocked` 会结束本次 loop。 |
@@ -136,8 +138,8 @@ Dream 写入成功时默认返回简短回执和新句柄。`no_effect` 保留�
 重复发送相同的人工答复只返回确认。遇到 `submission_handle_mismatch` 时，先查看
 `view="current"` 和 `view="handle"`，确认原操作仍适用后再提交。
 
-普通拒收在当前会话内修复。每次压缩恢复时，适配器核对分支、轮次、尝试、工作标识和投递版本，
-只补充位置、必要提醒和查阅入口。若核对失败或读取期间收到新请求，本次恢复会中止。
+普通拒收在当前会话内修复。每次压缩恢复时，核心核对执行权、分支和当前工作快照，
+从与 `view="current"` 共用的索引生成位置、必要提醒和查阅入口。适配器原样转交。若核对失败或读取期间收到新请求，本次恢复会中止。
 原始任务、验收、上轮报告、记忆正文和命令结果均不会被自动重发。
 若提示有待复查记忆，可用 `view="memory"` 配合 `section="revisit"` 查询。
 
@@ -231,7 +233,7 @@ session ID 以供后续恢复。
 |---|---|
 | `compaction` | 原生 PostCompact 报告完成压缩，触发方式为 auto、manual 或 unknown。auto 也可能包含空闲压缩 |
 | `compact` | SessionStart 恢复请求的 observed、prepared 或 blocked。同一会话以 sequence 配对。prepared 只说明已经构造恢复内容 |
-| `adapter_audit` 的 tool_call 和 tool_result | 按 call 配对。origin 为 agent 时来自模型工具入口，为 compact 时来自适配器恢复读取。只记录工具类型、枚举选择、是否分页、耗时和文本字节数等，不保存查询值、摘要、回包或记忆正文 |
+| `adapter_audit` 的 tool_call 和 tool_result | 按 call 配对。origin 为 agent 时来自模型工具入口，为 compact 时来自私有 `loopforge/host` 恢复读取。只记录工具类型、枚举选择、是否分页、耗时和文本字节数等，不保存查询值、摘要、回包或记忆正文 |
 | `handoff_result` 与 `next_result` | 前者记录受控交接及实际开场摘要，后者记录 next 的选择和分派。两者可对应同一次交接。 |
 | `turn_waiting`、`turn_ended` 与 `pause_result` | 分别表示等待在途操作、可处理的回答结束和暂停结果。unconfirmed 表示工作身份不足以确认结束。退出码或暂停记录不能替代独立验收 |
 
