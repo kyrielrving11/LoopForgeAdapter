@@ -281,12 +281,12 @@ Use `delivery="full"` for an explicit refresh. Inspect the actual result because
 can fall back to full delivery. After compaction the adapter requests one private read.
 LoopForge checks the live version and owner against saved work and compiles
 the notice from the same index as `view="current"`.
-Each event gets an updated position, notices and read routes. Use
+Ordinary work gets one line. Continue directly or look up details if needed. Use
 `select="task"` to review acceptance and constraints, `select="focus"` to locate
 updates and `select="restore"` only when you need the full snapshot.
 Use `select="handoff"` for the direct predecessor's report when available.
-You can pin a read to the current index with its `snapshotRef`. If the index
-expires, read it again. Use `section="revisit"` to read marked entries.
+To pin a read, use the `snapshotRef` returned with `select="focus"`.
+If it expires, read that view again. Use `section="revisit"` to read marked entries.
 Check withdrawn or unresolved inputs before acting. A mismatch stops recovery.
 Compression keeps the current invocation, round and attempt.
 

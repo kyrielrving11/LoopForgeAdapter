@@ -147,7 +147,7 @@ explicit `--claude-session-id` resume keeps that native transcript. Round facts
 come from LoopForge's current prompt and live schemas. The adapter keeps structured
 metadata for routing but exposes only a fixed host-boundary note to the model;
 the initial note excludes handles, IDs and dynamic round metadata.
-After compaction the host separately supplies the verified work index. Host reuse
+After compaction the host forwards a verified position, optional lookup and relevant cautions. Host reuse
 does not preserve implicit model habits or guarantee KV/prefix cache hits.
 
 For selected static skill/tool documentation, repeat `--capability-file FILE`.

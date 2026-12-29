@@ -59,7 +59,7 @@ for (const reuseProcess of [true, false]) test(`real Claude ${reuseProcess ? "cl
     const send = (event: Record<string, unknown>) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     send({ type: "message_start", message: { id: `fixed_${requests.length}`, type: "message", role: "assistant", model: input.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 0 } } });
     send({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `fixed_tool_${requests.length}`, name: tool, input: {} } });
-    send({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(needsOldRead ? { file_path: oldOutput } : peer.submission()) } });
+    send({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(needsOldRead ? { file_path: oldOutput } : { evaluation: peer.submission().evaluation }) } });
     send({ type: "content_block_stop", index: 0 });
     send({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1 } });
     send({ type: "message_stop" }); response.end();
@@ -245,12 +245,12 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     const send = (event: Record<string, unknown>) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     send({ type: "message_start", message: { id: `msg_${requests.length}`, type: "message", role: "assistant", model: input.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 0 } } });
     send({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id, name: toolName, input: {} } });
-    send({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(toolName.endsWith("loopforge_next") ? peer.submission() : toolInput) } });
+    send({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(toolName.endsWith("loopforge_next") ? { evaluation: peer.submission().evaluation } : toolInput) } });
     send({ type: "content_block_stop", index: 0 });
     if (!needsSkill && !needsChild && !hasExternal) {
       const nextTool = toolNames.find((name) => name.endsWith("loopforge_next"))!;
       send({ type: "content_block_start", index: 1, content_block: { type: "tool_use", id: `parallel_${id}`, name: nextTool, input: {} } });
-      send({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify(peer.submission()) } });
+      send({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify({ evaluation: peer.submission().evaluation }) } });
       send({ type: "content_block_stop", index: 1 });
     }
     send({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1 } });

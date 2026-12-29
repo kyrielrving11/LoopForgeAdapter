@@ -483,7 +483,8 @@ test("controlled fresh successor and L1 continuation, compact reads, stale peer 
     const oldCompact = host.compact!;
     const before = await oldCompact();
     assert.doesNotMatch(before, /unfinished analysis/);
-    assert.match(before, /select=task/);
+    assert.match(before, /loopforge_status/);
+    assert.doesNotMatch(before, /select=task|view=handle/);
     assert.equal(await oldCompact(), before);
     assert.deepEqual(await live(core, loopId), first);
     const previous = (await request({ action: "inspect", loopId })).control as Record<string, unknown>;
@@ -513,7 +514,8 @@ test("controlled fresh successor and L1 continuation, compact reads, stale peer 
     assert.equal(submit.kind, "deliver");
     const current = await host.compact!();
     assert.doesNotMatch(current, /unfinished analysis|Incomplete analysis/);
-    assert.match(current, /select=handoff/);
+    assert.match(current, /loopforge_status/);
+    assert.doesNotMatch(current, /select=handoff|view=handle/);
     assert.equal(host.starts.length, 2);
     assert.deepEqual((await inspect(project, loopId)).rounds, [1, 2]);
   } finally {
@@ -580,7 +582,7 @@ test("controlled cold recovery persists generation and original reason across di
     assert.equal(state.originalReason, "agent_continuation");
     assert.equal(host.starts[0]!.metadata.contextReason, "invocation_recovery");
     const notice = await host.compact!();
-    assert.match(notice, /select=task/);
+    assert.match(notice, /loopforge_status/);
     assert.doesNotMatch(notice, /working draft/);
     assert.match(JSON.stringify(await next.callTool("loopforge_status", {
       loopId, view: "current", select: "task" })), /working draft/);

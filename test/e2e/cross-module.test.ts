@@ -331,6 +331,23 @@ test("a short Dream refreshes the host without exposing a marked note until requ
   } finally { await close(); }
 });
 
+test("ordinary compression adds one optional lookup, even with a committed report and shelved memory", options, async () => {
+  const { supervisor, host, loopId, act, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Do not echo this objective" });
+    const short = (round: number) => `LoopForge round ${round} continues. Use loopforge_status({}) if needed.`;
+    assert.equal(await host.compact!(), short(1));
+    const continued = await act("next", { evaluation: { decision: "continue", next_context: "same_invocation",
+      output_summary: "Do not echo this report", memory_patch: { upsert: [{ text: "Do not echo this note" }] } } });
+    assert.equal(continued.kind, "deliver");
+    for (let i = 0; i < 3; i++) assert.equal(await host.compact!(), short(2));
+    const restore = await act("status", { view: "current", select: "restore" });
+    assert.match(JSON.stringify(restore.result.content), /Do not echo this objective/);
+    const finish = await act("next", { evaluation: { decision: "complete" } });
+    assert.equal(finish.kind, "terminal");
+  } finally { await close(); }
+});
+
 test("independent reads, compaction and committed successors remain distinguishable through a real core", options, async () => {
   const events: Array<Record<string, unknown>> = [];
   const { supervisor, host, loopId, act, dream, close } = setup(e => events.push(e));
@@ -340,7 +357,8 @@ test("independent reads, compaction and committed successors remain distinguisha
     await dream({ upsert: [{ id: "internal-note", text: "Private research input" }] });
     const notice = await host.compact!();
     assert.doesNotMatch(notice, /Private research input|internal-note/);
-    assert.match(notice, /1 entry.*select=draft/);
+    assert.match(notice, /select=draft/);
+    assert.doesNotMatch(notice, /section=revisit/);
     await supervisor.handleAgentToolCall("loopforge_status", { view: "memory" });
     assert.equal(await host.compact!(), notice);
     await act("next", { evaluation: { decision: "continue", next_context: "fresh_invocation", memory_patch: {} } });
@@ -600,6 +618,10 @@ for (const withdrawFirst of [true, false]) test(
         question: "Which fixture?", blocker: "Need test environment." });
       const { requestId } = JSON.parse(question.result.content![0]!.text!);
       assert.ok(requestId);
+      assert.equal(question.kind, "deliver");
+      const shown = bridgeResultForAgent(question)!.content![0]!.text!;
+      assert.match(shown, /Which fixture.*respond/);
+      assert.doesNotMatch(shown, /requestId|submissionHandle/);
       await assert.rejects(act("operator_assist", { operation: "respond", requestId, response: "FAKE" }), /Omit requestId/);
       if (withdrawFirst) {
         const queued = await supervisor.receiveRequest(withdrawal, 2);
@@ -733,7 +755,8 @@ test("compact uses one private read, with no fallback to public pages or a cache
     core.hostRequest = async args => { requests.push(args.action); return send(args); };
     const notice = await current();
     assert.deepEqual(requests, ["compact"]);
-    assert.match(notice, /view=handle.*[\s\S]*select=draft/);
+    assert.match(notice, /loopforge_status\(\{\}\)[\s\S]*select=draft/);
+    assert.doesNotMatch(notice, /view=handle|submissionHandle/);
     assert.doesNotMatch(notice, /Private original|Private memory/);
     for (const notice of [null, " ", { prompt: "cached" }]) {
       core.hostRequest = async args => args.action === "compact" ? { notice } : send(args);

@@ -148,8 +148,8 @@ Each native compact event checks the active invocation, native session and
 workspace. The reader installed by `bindWork` sends one private
 `loopforge/host` request with `action="compact"`. LoopForge checks the
 instance, generation, lease and held version against the current saved
-snapshot. It compiles positions, counts and lookup routes from the same
-projection used by `view="current"`. A queued input or changed invocation
+snapshot. It compiles a position, an optional lookup and relevant cautions
+from the same projection used by `view="current"`. A queued input or changed invocation
 blocks delivery. No public pages, cached prompt or source bodies enter
 the hook. The model can still request `view="current", select="restore"`.
 
