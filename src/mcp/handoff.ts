@@ -217,7 +217,7 @@ export class Handoff {
     const { prompt, submissionHandle, sessionId, round, contextMode, contextReason, level,
       guidanceId, deliveryRef, warnings } = latest;
     if (!prompt || !isDeepStrictEqual(submissionHandle, this.held)) throw new Error("Missing revised assistance prompt");
-    return { content: [
+    return { agentText: JSON.stringify({ ok: true, round, warnings }), content: [
       { type: "text", text: prompt },
       { type: "text", text: JSON.stringify({ ok: true, loopId: this.loopId, submissionHandle, sessionId,
         round, contextMode, contextReason, level, guidanceId, deliveryRef, warnings }) },

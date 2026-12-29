@@ -128,7 +128,8 @@ test("real LoopForge operator answer refreshes L2 in place and the new handle co
   const supervisor = new LoopForgeSupervisor({ host, loopforge, workspace: project, operatorAvailable: true });
   try {
     await supervisor.start({ loopId, task: "Ask for operator guidance." });
-    assert.match(host.starts[0]?.bridge?.instructions ?? "", /g-[a-f0-9]+/);
+    assert.doesNotMatch(host.starts[0]?.bridge?.instructions ?? "", /g-[a-f0-9]+/);
+    assert.match(host.starts[0]?.bridge?.instructions ?? "", /loopforge_next/);
     const initialHandle = submissionHandle(host);
     const requested = await supervisor.handleAgentToolCall("loopforge_operator_assist", {
       operation: "request",

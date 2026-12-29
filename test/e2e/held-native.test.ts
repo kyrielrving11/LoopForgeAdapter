@@ -42,6 +42,7 @@ for (const reuseProcess of [false, true]) test(`Claude receives a fresh successo
             assert.ok(messages.includes(`LoopForge Round ${round}`));
             if (round > 1) assert.ok(messages.includes(`SAMPLE_REVISION_${round - 1}_END`));
           }
+          assert.doesNotMatch(messages, /submissionHandle|transactionId|guidanceId|stateHash|deliveryRef/);
           const tool = (index: number, args: Record<string, unknown>) => {
             const name = tools[index]!;
             assert.ok(input.tools?.some(t => t.name === name), `missing ${name}`);

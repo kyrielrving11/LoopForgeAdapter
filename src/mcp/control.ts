@@ -234,7 +234,11 @@ export function isBridgeCallResult(value: unknown): value is BridgeToolDecision 
 
 export function bridgeResultForAgent(decision: BridgeToolDecision): McpToolResult | undefined {
   if (decision.kind === "deliver" || decision.kind === "same_round_retry" || decision.kind === "error" || decision.kind === "invalid") {
-    return decision.result;
+    const { agentText, content, isError } = decision.result;
+    if (typeof agentText !== "string") return decision.result;
+    if (!content?.length) throw new Error("Missing work result");
+    return { content: [...content.slice(0, -1), { ...content.at(-1)!, text: agentText }],
+      ...(isError ? { isError } : {}) };
   }
   return undefined;
 }
