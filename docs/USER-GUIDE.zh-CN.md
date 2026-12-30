@@ -142,6 +142,8 @@ Dream 生效后通常返回简短回执，宿主在内部更新句柄。`no_effe
 | 看到的结果 | 下一步 |
 | --- | --- |
 | `submission_handle_mismatch` | 读取 `view="current"`，核对最新工作后再决定是否提交。 |
+| `assistance_pending` | 在 `view="session"` 查看 `pendingOperatorRequest.status`。若为 `awaiting_operator`，按记录提问并用 `operation="respond"` 转交真实答复。若为 `answered_prompt_pending`，由宿主恢复。此前暂缓其他写入。 |
+| 无法确认提问或答复的回执 | 宿主会停止当前执行。先核对保存的轮次，再按[待答问题恢复步骤](#恢复待答问题)操作。已记录的答复无需重发。 |
 | `submission_receipt.disposition="rejected"` | 用 `{"select":"details"}` 查看拒收原因，在同一轮修复。早先的 Dream 保留，本次评估和补丁未提交。 |
 | `outcome_unknown` 或未收到回包 | 查 `view="session"` 的 `last_submission`，再对照 `view="history"` 和外部回执。上一次已提交的记录可能早于本次尝试。 |
 | `stalled` | 当前执行者停止工作。检查保存的记录和工作区，保护新增改动后用原 loop ID 恢复。已有待执行回滚指令时，恢复会继续原指令，勿再次发起回滚。 |
@@ -179,6 +181,10 @@ Dream 生效后通常返回简短回执，宿主在内部更新句柄。`no_effe
 保持独立。模型可通过 `loopforge_status(view="help")` 按需查询参数用法，也可直接传入 `{"topic":"opening"}` 查看新会话开场的完整托管调用示例。
 
 工作时用 `loopforge_status` 查资料，`loopforge_next` 交轮，`loopforge_dream` 保存轮内记忆（只传 `memory_patch` 和可选的 `delivery`，宿主绑定调用获准时的版本，排队期间版本变化会拒绝写入），`loopforge_checkpoint` 保存工作区。查询时间线用 `view="history", select="timeline"`。记忆没有变化时，评估可省略 `memory_patch`。独立 MCP 保留 `audit`、`explain` 两个诊断视图。
+
+调用 `loopforge_next` 时，把 `decision` 和本轮记忆修改放在 `evaluation` 内。回滚时改传顶层 `recovery`。
+需要在结束前核对新指令时，先单独传 `currentUserInstruction` 刷新当前工作，再决定是否结束。
+托管调用将它与 `complete` 或 `blocked` 一起发送会被拒绝，因为旧会话结束后收不到指令的收件回执。
 
 ## 4. 暂停和恢复
 

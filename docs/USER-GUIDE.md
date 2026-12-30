@@ -27,7 +27,7 @@ should follow its [official integration guide](https://api-docs.deepseek.com/zh-
 The adapter does not load `.env` automatically or maintain a provider-key
 store. Keep real credentials out of committed examples and MCP files.
 
-Build the [core](https://github.com/kyrielrving11/LoopForge#install) and adapter in sibling
+Build the [core](https://github.com/kyrielrving11/LoopForge#install-and-connect) and adapter in sibling
 directories. Skip either clone command for a checkout you already have.
 Check that the core reports 4.2.0. Use one PowerShell window.
 
@@ -195,6 +195,13 @@ for a savepoint. History reports use `view="history"`. Add `select="timeline"`
 to include rollbacks. Under supervision, the adapter owns lifecycle calls.
 Standalone MCP also supports the `audit` and `explain` diagnostic views.
 
+In `loopforge_next`, put `decision` and any round edits inside `evaluation`.
+For rollback, place `recovery` at the top level in place of `evaluation`.
+Send a new `currentUserInstruction` alone to refresh the current round
+before deciding whether to stop. A hosted call pairing it with `complete`
+or `blocked` is refused because the retiring conversation would miss the
+input receipt.
+
 ### Trusted opening requests
 
 A controlled embedding can pass a separate original to the TypeScript supervisor.
@@ -275,6 +282,8 @@ a separate input even if the text repeats. Omit it on an ordinary resume.
 | Result | Next action |
 | --- | --- |
 | `submission_handle_mismatch` | Inspect `view="current"` for changes before deciding whether the action still applies. |
+| `assistance_pending` | Check `pendingOperatorRequest.status` in `view="session"`. For `awaiting_operator`, ask the recorded question and relay the actual answer with `operation="respond"`. For `answered_prompt_pending`, resume through the host. Defer other writes. |
+| Unconfirmed operator question or answer | The host retires. Inspect the saved round before [resuming](#answer-a-saved-question). Never resend a recorded answer. |
 | `submission_receipt.disposition="rejected"` | Read `{"select":"details"}` and repair this round. Earlier Dreams survive. The rejected evaluation and patch do not commit. |
 | `outcome_unknown` or a lost reply | Compare `last_submission` in `view="session"` with `view="history"` and external receipts. The last commit may predate this attempt. |
 | `stalled` | The current host retires. Inspect saved work, protect any intervening changes, then resume by the same loop ID. A pending rollback continues on resume. Do not submit it again. |

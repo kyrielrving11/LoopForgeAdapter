@@ -62,15 +62,17 @@ MCP configuration. They do not pass through the LoopForge client.
 | `same_invocation` (L1) | Deliver the prompt and agent-facing receipt in the current native session |
 | `same_round_retry` (L0) | Deliver the new attempt and rejection receipt in the current native session |
 | New `fresh_invocation` boundary (L2) | Withhold the result from the old invocation and start a clean native session |
-| Held update at any level | Validate the operation, session and round. Refresh in place without a submission receipt |
+| Held update at any level | Require the same session and round with a new transaction. A relay also needs a stored input reference and prepared prompt. Refresh in place without a submission receipt |
 | No-op Dream | Forward the acknowledgement and keep the same private handle |
 | Agent checkpoint recovery | Verify the requested target, restore status and redo round before starting a clean session |
 | Applied Dream with effect-only delivery | Forward the receipt and bind compact recovery to the new version |
 | Live completion or block | Verify the stopping decision against its committed receipt, retire the host and report the result once |
 | Control cancellation or a saved terminal result on resume | Report the stop without inferring a newly committed evaluation |
-| Paused or stalled next result, including a stalled error | Retire the host and notify `onInactiveResult`. No terminal callback or scheduled successor |
+| Inactive pause or stall, including a stalled error | Retire the host and notify `onInactiveResult`. No terminal callback or scheduled successor |
 | Inactive resume | Leave the loop resumable. Report the pending request or state before starting a host |
-| Operator request in a live chat | Keep the conversation available for the actual answer. The held round waits |
+| Confirmed operator request in a live chat | Bind the pending question to the held work. Keep the conversation available for the actual answer |
+| `assistance_pending` on a competing write | Deliver the refusal in place. Preserve the question, held version and queued revisions |
+| Unconfirmed operator request or answer on a controlled host | Retire the executor. Reconcile the saved exchange before resuming |
 | Explicit tool refusal | Return the error in the current conversation |
 | Unverified clean handoff on a controlled host | Retire the old execution and stop before scheduling a successor |
 | Other invalid work transition | Withhold the unverified content and return `outcome_unknown` |
@@ -80,9 +82,14 @@ must match the submitted round, transaction and decision. A continuation
 also needs the requested context prepared. A rejection must identify a failed
 completion check on the same round with a new handle and no committed record.
 The bridge verifies private metadata before the host passes the agent-facing
-receipt to the model. The host clears the pending question after publication.
-The agent's checkpoint path returns a verified recovery result independently
-of the evaluation receipt. A stale handle cannot advance work.
+receipt to the model. Checkpoint recovery returns its own verified result
+independently of the evaluation receipt. A stale handle cannot advance work.
+
+During assistance the supervisor verifies the request ID against the pending
+question, checks the session, loop, work version and question text, and
+preserves queued revisions on an identical retry. After a verified answer it
+applies queued revisions before releasing the updated prompt and clearing
+the pending question. An explicit refusal leaves the answer channel open.
 
 In `restart` mode, replacement requires confirmed process exit before a new
 Claude process starts. In `reuse` mode, the old invocation is suspended, then

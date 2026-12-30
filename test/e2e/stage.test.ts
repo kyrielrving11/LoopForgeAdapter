@@ -86,6 +86,7 @@ test("an explicit answer channel allows a host to retire on an assistance pause 
     assert.equal(host.stops.length, 0);
     const receipt = await run.pause({ invocation, event });
     assert.equal(JSON.parse(receipt!.content![0]!.text!).status, "paused");
+    assert.equal(run.awaitingOperator, false);
     assert.equal(host.stops.length, 1);
     assert.equal(run.pausedAtSuccessor, false);
     const state = await inspect(project, loopId);

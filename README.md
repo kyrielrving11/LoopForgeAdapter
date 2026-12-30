@@ -20,7 +20,7 @@ local provider. Install dependencies on each platform with `npm ci` because
 `node-pty` uses native binaries. Check the Node.js requirement of your
 Claude Code installer separately.
 
-Build the [core](https://github.com/kyrielrving11/LoopForge#install) and adapter in sibling
+Build the [core](https://github.com/kyrielrving11/LoopForge#install-and-connect) and adapter in sibling
 directories. If a checkout already exists, use it and skip its clone command.
 Use the same PowerShell window for the following steps.
 
@@ -80,6 +80,8 @@ Use `--unattended` when nobody can answer. This disables operator requests and
 stdin forwarding. With a readable input channel, the interactive CLI also
 offers `loopforge_operator_assist`. Embedded hosts opt in with
 `operatorAvailable: true`. Standalone LoopForge retains audit and explain.
+On `assistance_pending`, check `loopforge_status(view="session")`. Resolve
+the existing question before submitting work or saving edits.
 If the host exits during a question, the loop stays paused. Review the saved
 request and [resume with an answer file](./docs/USER-GUIDE.md#answer-a-saved-question).
 A pause or stall cannot trigger a terminal callback.

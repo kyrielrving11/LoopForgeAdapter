@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { InvocationHandle } from "../host/contracts.js";
 import type { TrustedRequest } from "../request-boundary.js";
-import { classifyLoopForgePromptResult, validBoundary, type McpToolResult } from "./loopforge-result.js";
+import { classifyLoopForgePromptResult, isRecord, validBoundary, type McpToolResult } from "./loopforge-result.js";
 import { isHandle, singleObject, type BridgeCallResult, type Handle, type LoopForgeMcpClient } from "./bridge.js";
 
 type Cause = "start" | "resume" | "lost" | "successor" | "redo";
@@ -194,16 +194,41 @@ export class Handoff {
     return true;
   }
 
+  /** Only the paused version that acknowledged this question can bind an answer. */
+  private verifiedQuestionId(args: Record<string, unknown>, reply: Record<string, unknown> | undefined): string | undefined {
+    if (reply?.ok !== true || reply.error !== undefined || reply.prompt != null ||
+        reply.submissionError !== undefined || reply.submission_receipt !== undefined ||
+        reply.sessionStatus !== "paused" || reply.pauseReason !== "operator_assistance") return;
+    if (reply.loopId !== this.loopId || reply.sessionId !== this.held.sessionId ||
+        !isDeepStrictEqual(reply.submissionHandle, this.held)) return;
+
+    const { pendingOperatorRequest: pending, requestId, round, attempt } = reply;
+    if (typeof requestId !== "string" || !requestId.trim() ||
+        !isRecord(pending) || pending.status !== "awaiting_operator" || pending.requestId !== requestId ||
+        !Number.isSafeInteger(round) || pending.round !== round ||
+        !Number.isSafeInteger(attempt) || pending.attempt !== attempt) return;
+    if (typeof args.question !== "string" || pending.question !== args.question.trim() ||
+        typeof args.blocker !== "string" || pending.blocker !== args.blocker.trim()) return;
+    return requestId;
+  }
+
   async assistanceResult(args: Record<string, unknown>, decision: BridgeCallResult): Promise<McpToolResult | undefined> {
+    // Explicit refusals leave the pending question and any queued edits intact.
+    if (decision.result.isError) return;
+    const response = singleObject(decision.result);
+    if (response?.ok === false) return;
     if (args.operation === "request") {
-      const response = singleObject(decision.result);
-      if (response?.ok && response.pauseReason === "operator_assistance" &&
-          typeof response.requestId === "string" && !this.assistance)
-        this.assistance = { id: response.requestId, revisions: [] };
+      const id = this.verifiedQuestionId(args, response);
+      if (!id || (this.assistance && this.assistance.id !== id))
+        throw new Error("Unconfirmed operator question. Resume to check the pending request.");
+      // An identical retry must not discard queued withdrawals or replacements.
+      this.assistance ??= { id, revisions: [] };
       return;
     }
     const pending = this.assistance;
-    if (!pending || pending.id !== args.requestId || !("classification" in decision) || !decision.classification) return;
+    if (args.operation !== "respond" || !pending || pending.id !== args.requestId ||
+        decision.kind !== "forward" || !decision.classification)
+      throw new Error("Unconfirmed operator answer. Resume to check the held work before acting.");
     this.track(decision.classification.metadata.submissionHandle);
     let latest: Work | undefined;
     for (const edit of pending.revisions) {

@@ -191,9 +191,13 @@ export class LoopForgeMcpBridge {
     // can replace a conversation. Check once, before handing it to the host.
     if (inline) {
       if (metadata.submission_receipt !== undefined || metadata.recovery !== undefined ||
-          !heldVersion(previous, current)) return invalid();
-      if (dream && (previous.transactionId === current.transactionId || !isRecord(outcome) ||
-          outcome.delivery !== "full" || outcome.applied !== true)) return invalid();
+          !heldVersion(previous, current) || previous.transactionId === current.transactionId) return invalid();
+      if (dream ? !isRecord(outcome) || outcome.delivery !== "full" || outcome.applied !== true
+          : outcome !== undefined) return invalid();
+      // A changed version alone does not prove that a new instruction was saved.
+      if (relay && (metadata.inputDelivery !== "prepared" || !isRecord(metadata.incoming) ||
+          metadata.incoming.status !== "stored" || typeof metadata.incoming.localRef !== "string" ||
+          !metadata.incoming.localRef.trim())) return invalid();
     } else if (!verifiedTransition(previous, args, metadata)) return invalid(fresh);
     if (fresh) return { kind: "fresh_invocation", cause: args.recovery === undefined ? "successor" : "redo",
       previous, classification, result };

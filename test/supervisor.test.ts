@@ -629,7 +629,8 @@ test("Supervisor refreshes held L2 prompts without consuming a second fresh boun
       submissionHandle: { ...submissionHandle, transactionId: text }, ...extra,
     }) },
   ] });
-  const updates = [held("dream", { dream: { applied: true, delivery: "full" } }), held("instruction"), held("answer")];
+  const updates = [held("dream", { dream: { applied: true, delivery: "full" } }),
+    held("instruction", { incoming: { status: "stored", localRef: "u1" }, inputDelivery: "prepared" }), held("answer")];
   const latest = { ...submissionHandle, transactionId: "answer" };
   const loopforge = new FakeLoopForge([held("t"), ...updates, held("successor", transition("fresh_invocation", latest))]);
   const audit: Array<Record<string, unknown>> = [];

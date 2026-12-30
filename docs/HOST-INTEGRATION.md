@@ -104,12 +104,18 @@ or notification text is copied into the log or the next prompt.
 
 The CLI disables operator requests with `--unattended`. Embeddings that can
 supply an answer may set `operatorAvailable: true` independently of trusted
-input delivery. An acknowledged request already pauses the round. If a
-scheduler asks to pause at the next current main-turn Stop, the supervisor retires
+input delivery. An acknowledged request already pauses the round.
+While the operator is considering the question, deliver `assistance_pending`
+to the same invocation. The host can still read the question and relay the
+answer. If the request or answer receipt fails verification, the supervisor
+retires that invocation. Reconcile the saved exchange before resuming.
+If a scheduler asks to pause at the next current main-turn Stop, the supervisor retires
 the host, including outstanding work, and confirms the pause. No evaluation,
 completion or automatic successor is produced. An ordinary Stop with
 unfinished background work continues to wait for the host.
 
+`awaitingOperator` reports whether the active invocation can take an answer.
+After retirement, check the saved state for a pending question.
 If a process exits during assistance, a new supervisor can call
 `resumeWithAnswer(loopId, { requestId, response })` for one actual answer.
 The CLI equivalent is [cold resume with an answer file](./USER-GUIDE.md#answer-a-saved-question).

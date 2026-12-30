@@ -92,7 +92,8 @@ export class LoopForgeSupervisor {
   private readonly pauseBeforeSuccessor: SupervisorOptions["pauseBeforeSuccessor"];
   private successorPaused = false;
   get pausedAtSuccessor(): boolean { return this.successorPaused; }
-  get awaitingOperator(): boolean { return this.handoff?.awaitingOperator === true; }
+  /** A live answer channel. After retirement the core owns any saved question. */
+  get awaitingOperator(): boolean { return !!this.active && this.handoff?.awaitingOperator === true; }
   private handoff: Handoff | undefined;
   private retirementUnconfirmed = false;
   private requests: RequestBoundary | undefined;

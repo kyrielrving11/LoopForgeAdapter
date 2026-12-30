@@ -96,17 +96,23 @@ test("only a matching held update can refresh an invocation, even when the attem
       { type: "text", text: "held" },
       { type: "text", text: JSON.stringify({ ok: true, contextMode: "fresh_invocation",
         contextReason: "agent_requested", level: "l2", submissionHandle: current,
-        ...(name === "loopforge_dream" ? { dream: { applied: true, delivery: "full" } } : {}), ...metadata }) },
+        ...(name === "loopforge_dream" ? { dream: { applied: true, delivery: "full" } } : {}),
+        ...(name === "loopforge_next" ? { incoming: { status: "stored", localRef: "u1" }, inputDelivery: "prepared" } : {}),
+        ...metadata }) },
     ] }), true).callAgentTool(name, { submissionHandle: handle, ...args });
   for (const [name, args] of [["loopforge_operator_assist", { operation: "respond" }],
     ["loopforge_dream", {}], ["loopforge_next", { currentUserInstruction: "edit" }]] as const) {
     assert.equal((await call(name, args, {})).kind, "forward");
-    for (const change of [{ submissionHandle: undefined }, { submissionHandle: { ...current, sessionId: "other" } },
+    for (const change of [{ submissionHandle: undefined }, { submissionHandle: handle },
+      { submissionHandle: { ...current, sessionId: "other" } },
       { submissionHandle: { ...current, roundId: "other" } }, { submission_receipt: { disposition: "accepted" } },
       { contextReason: "enforcement_retry" }])
       assert.equal((await call(name, args, change)).kind, "invalid");
   }
   assert.equal((await call("loopforge_next", { evaluation: {} }, {})).kind, "invalid");
+  for (const change of [{ incoming: undefined }, { incoming: { status: "not_received" } },
+    { incoming: { status: "stored" } }, { inputDelivery: "none" }, { dream: { applied: true, delivery: "full" } }])
+    assert.equal((await call("loopforge_next", { currentUserInstruction: "edit" }, change)).kind, "invalid");
   assert.equal((await call("loopforge_dream", {}, { dream: { applied: true, delivery: "effect" } })).kind, "invalid");
 });
 

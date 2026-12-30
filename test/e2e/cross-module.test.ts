@@ -69,15 +69,42 @@ test("adapter guides and architecture use the live hosted catalog and selectors"
     assert.deepEqual(new Set(agent.map(tool => tool.name)), new Set(AGENT_TOOLS));
     const status = agent.find(tool => tool.name === "loopforge_status")!;
     const schema = status.inputSchema as { properties: Record<string, { enum: string[] }> };
-    for (const file of ["README.md", "docs/USER-GUIDE.md", "docs/USER-GUIDE.zh-CN.md", "docs/ARCHITECTURE.md"]) {
+    for (const file of ["README.md", "docs/USER-GUIDE.md", "docs/USER-GUIDE.zh-CN.md",
+      "docs/ARCHITECTURE.md", "docs/HOST-INTEGRATION.md"]) {
       const text = readFileSync(file, "utf8");
       const names = new Set(text.match(/\bloopforge_[a-z_]+\b/g));
-      if (file !== "docs/ARCHITECTURE.md")
+      if (file === "README.md" || file.startsWith("docs/USER-GUIDE"))
         for (const tool of agent) assert.ok(names.has(tool.name), file + " omits " + tool.name);
       for (const name of names) assert.ok(all.has(name), file + " names unavailable tool " + name);
       for (const [, key, value] of text.matchAll(/\b(view|select|section|topic)"?\s*[:=]\s*"?([a-z_]+)\b/g))
         assert.ok(schema.properties[key!]!.enum.includes(value!), file + " has invalid " + key + " " + value);
     }
+  } finally { await close(); }
+});
+
+test("the README and both user guides provide executable hosted status examples", options, async () => {
+  const { supervisor, loopId, core, act, read, close } = setup();
+  try {
+    await supervisor.start({ loopId, task: "Verify the documented reads." }, order);
+    const before = await live(core, loopId);
+    const [{ localRef }] = await read("inputs", { select: "directory" });
+    assert.ok(localRef);
+    for (const file of ["README.md", "docs/USER-GUIDE.md", "docs/USER-GUIDE.zh-CN.md"]) {
+      const examples = readFileSync(file, "utf8").matchAll(/\x60(\{"(?:view|select|topic|section|memoryIds|search)"[^\x60\n]*\})\x60/g);
+      let checked = 0;
+      for (const [, example] of examples) {
+        const args = JSON.parse(example!.replaceAll("<localRef>", localRef));
+        const decision = await act("status", args);
+        assert.equal(decision.kind, "deliver");
+        const reply = JSON.parse(bridgeResultForAgent(decision)!.content![0]!.text!);
+        assert.equal(reply.ok, true, file + " " + example);
+        if (args.select === "read") assert.equal(reply.items[0].original, order.original);
+        if (args.topic) assert.equal(reply.topic, args.topic);
+        checked++;
+      }
+      assert.ok(checked, file + " needs a working status example");
+    }
+    assert.deepEqual(await live(core, loopId), before);
   } finally { await close(); }
 });
 
@@ -326,6 +353,12 @@ test("a fragmented focus preserves instruction content and all suggested reads w
   const relay = '请核对 🧭 "loopId"\n'.repeat(6000);
   try {
     await supervisor.start({ loopId, task: "Review the relay" });
+    const anchor = await live(core, loopId);
+    for (const evaluation of [{ decision: "complete" }, { decision: "blocked", blocker: "Missing input" }]) {
+      await assert.rejects(act("next", { evaluation, currentUserInstruction: "Review new instructions" }),
+        /currentUserInstruction alone/);
+      assert.deepEqual(await live(core, loopId), anchor);
+    }
     const intake = await act("next", { currentUserInstruction: relay });
     assert.equal(intake.kind, "deliver");
     const { incoming } = JSON.parse(bridgeResultForAgent(intake)!.content!.at(-1)!.text!);
@@ -709,6 +742,89 @@ test("a saved operator wait survives retirement and accepts one matching answer 
   }
 });
 
+test("refused writes during operator assistance preserve the question and live answer channel", options, async () => {
+  const { supervisor, loopId, core, host, act, read, close } = setup(undefined, true);
+  try {
+    const first = await supervisor.start({ loopId, task: "Use the confirmed fixture." });
+    const before = await live(core, loopId);
+    const request = { operation: "request", question: "Which fixture?", blocker: "Missing selection." };
+    const asked = await act("operator_assist", request);
+    const id = JSON.parse(asked.result.content![0]!.text!).requestId;
+    assert.ok(id);
+    for (const [name, args] of [
+      ["next", { evaluation: { decision: "complete" } }],
+      ["next", { currentUserInstruction: "DROPPED_RELAY" }],
+      ["next", { recovery: { target_checkpoint_id: "ck-" + "0".repeat(24), reason: "DROPPED_REASON" } }],
+      ["dream", { memory_patch: { upsert: [{ text: "DROPPED_NOTE" }] } }],
+      ["checkpoint", {}],
+      ["operator_assist", { ...request, question: "Another question?" }],
+    ] as const) {
+      const refused = await act(name, args);
+      assert.equal(refused.kind, "deliver", name);
+      const shown = bridgeResultForAgent(refused)!;
+      assert.equal(shown.isError, true);
+      const text = shown.content![0]!.text!;
+      const { error } = JSON.parse(text);
+      assert.equal(error.code, "assistance_pending", name);
+      assert.match(error.message, /loopforge_status.*loopforge_operator_assist.*respond/);
+      assert.doesNotMatch(text, /requestId|submissionHandle|loopforge_resume|DROPPED/);
+      assert.ok(!text.includes(id));
+      assert.equal(supervisor.activeInvocation, first);
+      assert.equal(supervisor.awaitingOperator, true);
+      assert.deepEqual(await live(core, loopId), before);
+    }
+    assert.deepEqual(host.stops, []);
+    assert.deepEqual(await read("history"), []);
+    const state = await act("status", { view: "session" });
+    assert.equal(state.kind, "deliver");
+    const session = JSON.parse(bridgeResultForAgent(state)!.content![0]!.text!);
+    assert.equal(session.pendingOperatorRequest.question, request.question);
+    assert.equal(session.pendingOperatorRequest.requestId, undefined);
+    const answer = await act("operator_assist", { operation: "respond", response: "FIXTURE_B" });
+    assert.equal(answer.kind, "deliver");
+    assert.match(answer.result.content![0]!.text!, /FIXTURE_B/);
+    assert.doesNotMatch(answer.result.content![0]!.text!, /DROPPED/);
+    assert.equal(supervisor.awaitingOperator, false);
+    assert.notDeepEqual(await live(core, loopId), before);
+    assert.equal((await act("next", { evaluation: { decision: "complete" } })).kind, "terminal");
+    assert.equal(host.starts.length, 1);
+  } finally { await close(); }
+});
+
+for (const operation of ["request", "respond"]) test(
+  "a mismatched operator " + operation + " receipt cannot authorize work", options, async () => {
+    const { supervisor, loopId, core, project, host, act, close } = setup(undefined, true);
+    try {
+      await supervisor.start({ loopId, task: "Choose a fixture." });
+      const original = core.callTool.bind(core);
+      core.callTool = async (...args) => {
+        const result = await original(...args);
+        if (args[0] === "loopforge_operator_assist" && args[1].operation === operation) {
+          const block = result.content!.at(-1)!;
+          const body = JSON.parse(block.text!);
+          if (operation === "request") body.requestId = "different-request";
+          else body.submissionHandle = args[1].submissionHandle;
+          block.text = JSON.stringify(body);
+        }
+        return result;
+      };
+      const question = act("operator_assist", { operation: "request", question: "Which fixture?", blocker: "Missing." });
+      if (operation === "request") await assert.rejects(question, /Unconfirmed operator question/);
+      else {
+        await question;
+        await assert.rejects(act("operator_assist", { operation, response: "FIXTURE_B" }), /Unconfirmed operator answer/);
+      }
+      assert.equal(supervisor.activeInvocation, undefined);
+      assert.equal(supervisor.awaitingOperator, false);
+      assert.deepEqual(host.stops, [{ reason: "adapter_error" }]);
+      const saved = await inspect(project, loopId);
+      // The request itself opens a round document without a committed evaluation.
+      assert.deepEqual(saved.rounds, [1]);
+      assert.equal((await inspectRound(project, loopId, 1)).feedback, undefined);
+      if (operation === "request") assert.equal(saved.session.entry.loop_lineage.status, "paused");
+    } finally { await close(); }
+  });
+
 for (const withdrawFirst of [true, false]) test(
   "B6 operator assistance and independent revocation, withdrawal first = " + withdrawFirst, options, async () => {
     const { supervisor, loopId, host, core, act, read, close } = setup(undefined, true);
@@ -727,6 +843,9 @@ for (const withdrawFirst of [true, false]) test(
       if (withdrawFirst) {
         const queued = await supervisor.receiveRequest(withdrawal, 2);
         assert.equal(queued.disposition, "awaiting_answer");
+        const retry = await act("operator_assist", { operation: "request",
+          question: "Which fixture?", blocker: "Need test environment." });
+        assert.equal(JSON.parse(retry.result.content![0]!.text!).requestId, requestId);
         assert.ok(!JSON.stringify(await read("inputs")).includes(revoke));
         await assert.rejects(supervisor.receiveRequest(trace, 3), /operator answer/i);
         assert.equal(supervisor.awaitingOperator, true);
