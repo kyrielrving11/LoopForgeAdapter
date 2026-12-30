@@ -102,8 +102,9 @@ never forces a new session. Choose a fresh successor with `continue` and `next_c
 Each native compact event triggers one private read. LoopForge returns the
 round, attempt, relevant notices and lookup routes. The review count points to
 `view="memory"` with `section="revisit"` when applicable.
-Use `view="current"` with
-`select="task"` for acceptance or `select="restore"` for the full working snapshot.
+The host forwards short queries to LoopForge. Use `{"section":"revisit"}` for marks,
+`{"select":"task"}` for acceptance or `{"select":"details"}` for the full read-only
+work snapshot. Use `{"topic":"opening"}` for a fresh conversation example.
 
 Startup and replacement also wait for Claude's `UserPromptSubmit` hook to
 confirm the exact prompt digest. Tools stay closed until confirmation; a

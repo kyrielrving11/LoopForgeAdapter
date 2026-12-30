@@ -142,18 +142,18 @@ Dream 生效后通常返回简短回执，宿主在内部更新句柄。`no_effe
 | 看到的结果 | 下一步 |
 | --- | --- |
 | `submission_handle_mismatch` | 读取 `view="current"`，核对最新工作后再决定是否提交。 |
-| `submission_receipt.disposition="rejected"` | 读取 `view="current", select="restore"`，在同一轮修复。早先的 Dream 保留，本次评估和补丁未提交。 |
+| `submission_receipt.disposition="rejected"` | 用 `{"select":"details"}` 查看拒收原因，在同一轮修复。早先的 Dream 保留，本次评估和补丁未提交。 |
 | `outcome_unknown` 或未收到回包 | 查 `view="session"` 的 `last_submission`，再对照 `view="history"` 和外部回执。上一次已提交的记录可能早于本次尝试。 |
 | `stalled` | 当前执行者停止工作。检查保存的记录和工作区，保护新增改动后用原 loop ID 恢复。已有待执行回滚指令时，恢复会继续原指令，勿再次发起回滚。 |
 
 普通拒收在当前会话内修复。每次压缩恢复时，核心核对执行权、分支和当前工作快照，
 通常只提示所在轮次和可选查询入口。遇到撤回、重试、待复核记忆等情况才附相应提醒，无需固定查询。适配器原样转交。若核对失败或读取期间收到新请求，本次恢复会中止。
 原始任务、验收、上轮报告、记忆正文和命令结果均不会被自动重发。
-若提示有待复查记忆，可用 `view="memory"` 配合 `section="revisit"` 查询。
+若提示有待复查记忆，可直接用 `{"section":"revisit"}` 查询。
 
 用 `loopforge_status({})` 定位当前工作。加 `select="task"` 查任务声明和硬约束，
 加 `select="focus"` 查当前选中内容及更新，加 `select="handoff"` 查上轮作者报告。
-如需完整工作快照，加 `select="restore"`。操作依赖旧授权时，先用 `view="inputs", select="active"`
+用 `select="details"` 只读查看完整工作快照。操作依赖旧授权时，先用 `view="inputs", select="active"`
 核对有效范围、撤回和待核实的指令。后续读取可带上 `select="focus"` 返回的 `snapshotRef` 来核对版本。
 例如要核对某条转述的原文，优先用接收回执的 `incoming.localRef`。也可用 `{"view":"inputs","select":"directory"}` 按接收顺序核对 `localRef`。多条输入可以有相同的 `origin`。
 用 `{"view":"inputs","select":"read","refs":["<localRef>"]}` 读取，换入实际引用。
@@ -176,7 +176,7 @@ Dream 生效后通常返回简短回执，宿主在内部更新句柄。`no_effe
 
 调度程序可通过 `pauseBeforeSuccessor(round)` 在模型提交并选择新会话后暂停，
 确认 `pausedAtSuccessor` 才可交给下一位执行者。普通续轮和回滚
-保持独立。模型可通过 `loopforge_status(view="help")` 按需查询参数用法。
+保持独立。模型可通过 `loopforge_status(view="help")` 按需查询参数用法，也可直接传入 `{"topic":"opening"}` 查看新会话开场的完整托管调用示例。
 
 工作时用 `loopforge_status` 查资料，`loopforge_next` 交轮，`loopforge_dream` 保存轮内记忆（只传 `memory_patch` 和可选的 `delivery`，宿主绑定调用获准时的版本，排队期间版本变化会拒绝写入），`loopforge_checkpoint` 保存工作区。查询时间线用 `view="history", select="timeline"`。记忆没有变化时，评估可省略 `memory_patch`。独立 MCP 保留 `audit`、`explain` 两个诊断视图。
 

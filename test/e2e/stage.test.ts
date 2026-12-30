@@ -56,7 +56,7 @@ test("a structured first request is atomic, and later scope changes preserve unc
           for (const original of [rule, "Unscoped attribution ban.", first, second, task]) {
             assert.ok(!restored.includes(original));
           }
-          const full = await core.callTool("loopforge_status", { loopId, view: "current", select: "restore" });
+          const full = await core.callTool("loopforge_status", { loopId, view: "current", select: "details" });
           for (const text of [rule, "Unscoped attribution ban.", second]) assert.ok(JSON.stringify(full).includes(text));
         }
         const commit = await run.handleAgentToolCall("loopforge_next", {

@@ -156,7 +156,8 @@ instance, generation, lease and held version against the current saved
 snapshot. It compiles a position, an optional lookup and relevant cautions
 from the same projection used by `view="current"`. A queued input or changed invocation
 blocks delivery. No public pages, cached prompt or source bodies enter
-the hook. The model can still request `view="current", select="restore"`.
+the hook. The model can request a read-only snapshot with `{"select":"details"}`.
+The core resolves omitted views and checks selectors before reading.
 
 The host binds the active loop on reads and the pending question on answers.
 The supervisor pins the held version before queueing, rejects supplied

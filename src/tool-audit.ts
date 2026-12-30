@@ -42,9 +42,10 @@ export class ToolObserver {
       type: "tool_call", origin, tool, currentSessionHash, call: ++this.count,
       ...(view ? { view, page: args.cursor !== undefined } : {}),
       ...(view && args.select !== undefined ? {
-        select: label(args.select, ["active", "read", "initial", "directory", "focus", "handoff", "draft", "task", "restore", "timeline", "compare"]),
+        select: label(args.select, ["active", "read", "initial", "directory", "focus", "handoff", "draft", "task", "details", "timeline", "compare"]),
       } : {}),
-      ...(view === "memory" ? {
+      ...(view === "memory" || (view === "omitted" &&
+        (args.section !== undefined || args.memoryIds !== undefined || args.search !== undefined)) ? {
         section: args.section !== undefined ? label(args.section, sections) :
           args.memoryIds !== undefined ? "read" : args.search !== undefined ? "search" : "directory",
         targeted: args.memoryIds !== undefined,

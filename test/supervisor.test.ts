@@ -68,7 +68,7 @@ class FakeLoopForge implements LoopForgeMcpClient {
   async listTools() { return [{ name: "loopforge_status", inputSchema: {
     properties: {
         view: { enum: ["handle", "current", "inputs", "memory"] },
-        select: { enum: ["task", "focus", "draft", "handoff", "restore", "directory", "active"] },
+        select: { enum: ["task", "focus", "draft", "handoff", "details", "directory", "active"] },
         section: { enum: ["revisit"] },
       },
   } }]; }
@@ -209,23 +209,28 @@ test("Supervisor keeps same-round retry in the same invocation", async () => tem
 test("audit separates agent reads, error results and exceptions without recording arguments", async () => tempWorkspace(async workspace => {
   const audit: Array<Record<string, unknown>> = [];
   const loopforge = new FakeLoopForge([prompt("private", "fresh_invocation"),
-    { agentText: "文", content: [{ type: "text", text: "private receipt" }] }, { content: [] }, { content: [] }, { isError: true, content: [] }]);
+    { agentText: "文", content: [{ type: "text", text: "private receipt" }] }, { content: [] }, { content: [] },
+    { content: [] }, { content: [] }, { isError: true, content: [] }]);
   const supervisor = new LoopForgeSupervisor({ host: new FakeHost(), loopforge, workspace, onAudit: event => audit.push(event) });
   try {
     await supervisor.start({});
     await supervisor.handleAgentToolCall("loopforge_status", { view: "memory", section: "revisions", memoryIds: ["private"] });
     await supervisor.handleAgentToolCall("loopforge_status", { view: "memory", section: "revisit" });
     await supervisor.handleAgentToolCall("loopforge_status", { view: "current", select: "handoff" });
+    await supervisor.handleAgentToolCall("loopforge_status", { section: "revisit" });
+    await supervisor.handleAgentToolCall("loopforge_status", { select: "details" });
     await supervisor.handleAgentToolCall("loopforge_status", { view: "private", section: "private", select: "private" });
     await assert.rejects(supervisor.handleAgentToolCall("loopforge_status", { view: "history", select: "timeline", cursor: "private" }));
     const reads = audit.filter(e => e.type === "tool_result");
     assert.deepEqual(reads.map(e => [e.origin, e.view, e.section, e.outcome]), [
       ["agent", "memory", "revisions", "returned"], ["agent", "memory", "revisit", "returned"],
-      ["agent", "current", undefined, "returned"], ["agent", "unknown", undefined, "error"],
+      ["agent", "current", undefined, "returned"], ["agent", "omitted", "revisit", "returned"],
+      ["agent", "omitted", undefined, "returned"], ["agent", "unknown", undefined, "error"],
       ["agent", "history", undefined, "exception"],
     ]);
     assert.equal(reads[2]?.select, "handoff");
-    assert.equal(reads[4]?.select, "timeline");
+    assert.equal(reads[4]?.select, "details");
+    assert.equal(reads[6]?.select, "timeline");
     assert.equal(reads[0]?.textUtf8Bytes, 3);
     assert.ok(!JSON.stringify(audit).includes("private"));
   } finally { await supervisor.stop(); }

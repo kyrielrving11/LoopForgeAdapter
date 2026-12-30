@@ -59,7 +59,7 @@ function setup(onAudit?: (event: Record<string, unknown>) => void, operatorAvail
   return { project, loopId, host, core, supervisor, read, act, dream, close };
 }
 
-test("both adapter guides describe the real hosted catalog and selectors", options, async () => {
+test("adapter guides and architecture use the live hosted catalog and selectors", options, async () => {
   const { core, close } = setup();
   try {
     await core.enableHosting();
@@ -69,12 +69,13 @@ test("both adapter guides describe the real hosted catalog and selectors", optio
     assert.deepEqual(new Set(agent.map(tool => tool.name)), new Set(AGENT_TOOLS));
     const status = agent.find(tool => tool.name === "loopforge_status")!;
     const schema = status.inputSchema as { properties: Record<string, { enum: string[] }> };
-    for (const file of ["README.md", "docs/USER-GUIDE.md", "docs/USER-GUIDE.zh-CN.md"]) {
+    for (const file of ["README.md", "docs/USER-GUIDE.md", "docs/USER-GUIDE.zh-CN.md", "docs/ARCHITECTURE.md"]) {
       const text = readFileSync(file, "utf8");
       const names = new Set(text.match(/\bloopforge_[a-z_]+\b/g));
-      for (const tool of agent) assert.ok(names.has(tool.name), file + " omits " + tool.name);
+      if (file !== "docs/ARCHITECTURE.md")
+        for (const tool of agent) assert.ok(names.has(tool.name), file + " omits " + tool.name);
       for (const name of names) assert.ok(all.has(name), file + " names unavailable tool " + name);
-      for (const [, key, value] of text.matchAll(/\b(view|select|section)\s*[:=]\s*"?([a-z_]+)\b/g))
+      for (const [, key, value] of text.matchAll(/\b(view|select|section|topic)"?\s*[:=]\s*"?([a-z_]+)\b/g))
         assert.ok(schema.properties[key!]!.enum.includes(value!), file + " has invalid " + key + " " + value);
     }
   } finally { await close(); }
@@ -274,11 +275,14 @@ test("a hosted author can save plain text and use the suggested reads verbatim",
     assert.match(JSON.stringify(await call("status", directory.readCurrentExample)), /Plain note/);
     const current = await call("status", {});
     assert.equal(current.view, "current");
-    assert.equal((await call("status", current.items[0].work.read.restore)).select, "restore");
-    const help = await call("status", { view: "help", topic: "memory" });
+    assert.equal((await call("status", current.items[0].work.read.details)).select, "details");
+    assert.equal((await call("status", { select: "details" })).view, "current");
+    const help = await call("status", { topic: "memory" });
     assert.doesNotMatch(JSON.stringify(help.guide), /loopId/);
     await call("dream", { memory_patch: { revisit: [{ id, op: "mark" }] } });
-    assert.equal((await call("status", { view: "memory", section: "revisit" })).items.length, 1);
+    const marks = await call("status", { section: "revisit" });
+    assert.equal(marks.items.length, 1);
+    assert.deepEqual(marks, await call("status", { view: "memory", section: "revisit" }));
   } finally { await close(); }
 });
 
@@ -431,8 +435,8 @@ test("ordinary compression adds one optional lookup, even with a committed repor
       output_summary: "Do not echo this report", memory_patch: { upsert: [{ text: "Do not echo this note" }] } } });
     assert.equal(continued.kind, "deliver");
     for (let i = 0; i < 3; i++) assert.equal(await host.compact!(), short(2));
-    const restore = await act("status", { view: "current", select: "restore" });
-    assert.match(JSON.stringify(restore.result.content), /Do not echo this objective/);
+    const details = await act("status", { view: "current", select: "details" });
+    assert.match(JSON.stringify(details.result.content), /Do not echo this objective/);
     const finish = await act("next", { evaluation: { decision: "complete" } });
     assert.equal(finish.kind, "terminal");
   } finally { await close(); }
@@ -501,7 +505,7 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     const accepted = await supervisor.receiveRequest(order, 1);
     assert.equal(accepted.disposition, "in_place");
     const ref = accepted.incoming;
-    const observation = (await read("current", { select: "restore" }))[0].observations[0];
+    const observation = (await read("current", { select: "details" }))[0].observations[0];
     assert.equal(observation.commandId, "imports");
     const id = "import-order";
     const receipt = await dream({ upsert: [{ id, text: first, sources: [observation.ref] }] });
@@ -537,7 +541,7 @@ test("B6 two import paths: withdrawal during handoff, two compacts, correction, 
     assert.ok(host.starts.at(-1)!.prompt.includes(observation.ref));
     assert.equal(numbers(), "10,10,10,");
     const r1 = (await read("history", { round: 1 }))[0];
-    const r2 = (await read("current", { select: "restore" }))[0];
+    const r2 = (await read("current", { select: "details" }))[0];
     for (const marker of [requirement, revoke, first]) assert.ok(JSON.stringify(r2).includes(marker), marker);
     const afterRef = r1.observations.find((o: { phase: string }) => o.phase === "after").ref;
     const comparison = await read("history", { select: "compare",
@@ -741,7 +745,7 @@ for (const withdrawFirst of [true, false]) test(
       assert.match(summary, /Operator answers/);
       assert.match(summary, /withdrawals \(1\)/);
       assert.ok(!summary.includes("FIXTURE_B") && !summary.includes(revoke) && !summary.includes(permission));
-      const details = JSON.stringify(await read("current", { select: "restore" }));
+      const details = JSON.stringify(await read("current", { select: "details" }));
       assert.ok(details.includes("FIXTURE_B") && details.includes(revoke) && !details.includes(permission));
       assert.equal((await read("history")).length, 0);
     } finally { await close(); }
@@ -758,7 +762,7 @@ test("B6 a correction after uncertain host termination cannot silently start a r
     assert.equal(host.starts.length, 1);
     assert.equal(received.disposition, "stored");
     assert.equal(supervisor.activeInvocation, undefined);
-    assert.ok(JSON.stringify(await read("current", { select: "restore" })).includes(revoke));
+    assert.ok(JSON.stringify(await read("current", { select: "details" })).includes(revoke));
   } finally { await close(); }
 });
 
@@ -1001,7 +1005,7 @@ test("a lost input reply cannot release pending work from before a possibly dura
     assert.equal(first.disposition, "stored");
     assert.equal(supervisor.activeInvocation, undefined);
     assert.equal(host.stops.length, 1);
-    assert.match(JSON.stringify(await read("current", { select: "restore" })), /WITHDRAW_STAGING_ONLY/);
+    assert.match(JSON.stringify(await read("current", { select: "details" })), /WITHDRAW_STAGING_ONLY/);
     await assert.rejects(supervisor.receiveRequest(trace, 3), /unavailable/);
   } finally { await close(); }
 });

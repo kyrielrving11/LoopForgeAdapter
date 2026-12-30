@@ -227,7 +227,8 @@ Ordinary same-conversation turns and rollback operate independently.
 Only the issuer controls scope, focus and inactivity. A new round cannot
 retire a restriction. Use UTF-16 offsets into the unmodified original.
 Check `view="inputs", select="directory"` for the recorded positions and
-read originals with local refs. Use `view="help"` for static syntax.
+read originals with local refs. Use `view="help"` for syntax or pass a topic
+alone, such as `{"topic":"opening"}`, for a complete hosted example.
 
 History comparisons preserve provider labels separately from machine facts.
 Ordinary Claude tools cannot issue trusted observation records. The adapter
@@ -274,7 +275,7 @@ a separate input even if the text repeats. Omit it on an ordinary resume.
 | Result | Next action |
 | --- | --- |
 | `submission_handle_mismatch` | Inspect `view="current"` for changes before deciding whether the action still applies. |
-| `submission_receipt.disposition="rejected"` | Read `view="current", select="restore"` and repair this round. Earlier Dreams survive. The rejected evaluation and patch do not commit. |
+| `submission_receipt.disposition="rejected"` | Read `{"select":"details"}` and repair this round. Earlier Dreams survive. The rejected evaluation and patch do not commit. |
 | `outcome_unknown` or a lost reply | Compare `last_submission` in `view="session"` with `view="history"` and external receipts. The last commit may predate this attempt. |
 | `stalled` | The current host retires. Inspect saved work, protect any intervening changes, then resume by the same loop ID. A pending rollback continues on resume. Do not submit it again. |
 
@@ -290,7 +291,7 @@ LoopForge checks the live version and owner against saved work and compiles
 the notice from the same index as `view="current"`.
 Ordinary work gets one line. Continue directly or look up details if needed. Use
 `select="task"` to review acceptance and constraints, `select="focus"` to locate
-updates and `select="restore"` only when you need the full snapshot.
+updates and `select="details"` for the full read-only work snapshot.
 Use `select="handoff"` for the direct predecessor's report when available.
 To pin a read, use the `snapshotRef` returned with `select="focus"`.
 To check exact whitespace, use `incoming.localRef` from the intake receipt
@@ -300,7 +301,7 @@ Several inputs can share an origin. Substitute the exact reference in
 Keep the query unchanged and pass `cursor=nextCursor` while present. Join
 each row's `fragment.json` strings in offset order through `fragment.final=true`,
 then parse once. On `cursor_expired` discard partial rows, refresh any snapshot
-and start the query again. Use `view="memory", section="revisit"` to read marked entries.
+and start the query again. Use `{"section":"revisit"}` to read marked entries.
 Check withdrawn or unresolved inputs before acting. A mismatch stops recovery.
 Compression keeps the current invocation, round and attempt.
 
